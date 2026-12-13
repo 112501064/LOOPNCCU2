@@ -1,0 +1,363 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', 'Noto Sans TC', system-ui, -apple-system, sans-serif;
+  }
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Multi-layer animated ambient mesh canvas for High-Translucency Liquid Glass */
+.ambient-mesh-bg {
+  position: relative;
+  background-color: #F8FAFC;
+  overflow-x: clip;
+  transition: background-color 0.7s ease;
+}
+.dark .ambient-mesh-bg {
+  background-color: #121316;
+}
+
+/* Floating mesh gradient background orbs (pure neutral pearl/silver in light, neutral charcoal in dark) */
+.mesh-orb {
+  position: fixed;
+  border-radius: 9999px;
+  pointer-events: none;
+  filter: blur(110px);
+  z-index: 0;
+  will-change: transform;
+  transition: background 0.7s ease;
+}
+.mesh-orb-1 {
+  width: min(74vw, 600px);
+  height: min(74vw, 600px);
+  top: -10%;
+  left: -8%;
+  background: rgba(255, 255, 255, 0.92);
+  animation: meshFloat1 24s ease-in-out infinite alternate;
+}
+.dark .mesh-orb-1 {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.mesh-orb-2 {
+  width: min(78vw, 640px);
+  height: min(78vw, 640px);
+  top: 14%;
+  right: -12%;
+  background: rgba(226, 232, 240, 0.58);
+  animation: meshFloat2 28s ease-in-out infinite alternate;
+}
+.dark .mesh-orb-2 {
+  background: rgba(161, 161, 170, 0.045);
+}
+
+.mesh-orb-3 {
+  width: min(70vw, 540px);
+  height: min(70vw, 540px);
+  bottom: 2%;
+  left: 8%;
+  background: rgba(203, 213, 225, 0.42);
+  animation: meshFloat3 22s ease-in-out infinite alternate;
+}
+.dark .mesh-orb-3 {
+  background: rgba(113, 113, 122, 0.04);
+}
+
+@keyframes meshFloat1 {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(48px, 38px, 0) scale(1.08); }
+  100% { transform: translate3d(-28px, 56px, 0) scale(0.96); }
+}
+
+@keyframes meshFloat2 {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(-56px, -28px, 0) scale(1.06); }
+  100% { transform: translate3d(20px, 48px, 0) scale(0.94); }
+}
+
+@keyframes meshFloat3 {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(38px, -42px, 0) scale(1.05); }
+  100% { transform: translate3d(-46px, 20px, 0) scale(0.97); }
+}
+
+/* Monochrome Breathing Luminous Orb Animation */
+@keyframes breathingGlow {
+  0%, 100% {
+    transform: scale(0.96);
+    box-shadow: 0 0 24px rgba(255, 255, 255, 0.45), inset 0 0 18px rgba(255, 255, 255, 0.7);
+  }
+  50% {
+    transform: scale(1.06);
+    box-shadow: 0 0 40px rgba(255, 255, 255, 0.75), inset 0 0 24px rgba(255, 255, 255, 0.92);
+  }
+}
+.breathing-orb {
+  animation: breathingGlow 2.4s ease-in-out infinite;
+}
+
+@keyframes folderDotBreathe {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.22);
+  }
+}
+.folder-dot-glow {
+  animation: folderDotBreathe 2.6s ease-in-out infinite;
+}
+
+@keyframes folderJiggle {
+  0%, 100% {
+    transform: rotate(-1.1deg);
+  }
+  50% {
+    transform: rotate(1.1deg);
+  }
+}
+.folder-jiggle {
+  animation: folderJiggle 0.28s ease-in-out infinite;
+}
+
+/* Colorless Specular Glass Modal & Toast Elevation (Zero colored/iridescent borders) */
+.iridescent-modal-frame {
+  box-shadow:
+    inset 1px 1px 0px rgba(255, 255, 255, 0.72),
+    0 18px 50px rgba(15, 23, 42, 0.08);
+}
+.dark .iridescent-modal-frame {
+  box-shadow:
+    inset 1px 1px 0px rgba(255, 255, 255, 0.14),
+    0 24px 60px rgba(0, 0, 0, 0.65);
+}
+
+/* Monochrome Translucent Capsule CTA */
+.iridescent-capsule-cta {
+  position: relative;
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+}
+
+/* Hide scrollbars on touch carousels & picker wheels while preserving smooth scroll */
+.scrollbar-none,
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* iOS Liquid Glass top-edge specular highlight hairline */
+.liquid-glass-specular::before {
+  content: '';
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 8%;
+  height: 1px;
+  pointer-events: none;
+  z-index: 20;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.92) 24%,
+    rgba(255, 255, 255, 0.92) 76%,
+    transparent 100%
+  );
+}
+.dark .liquid-glass-specular::before {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.28) 24%,
+    rgba(255, 255, 255, 0.28) 76%,
+    transparent 100%
+  );
+}
+
+/* iOS 26 Monochrome Liquid Glass Chat Mesh Background (Zero blue) */
+.chat-mesh-bg {
+  background:
+    radial-gradient(circle at 18% 12%, rgba(255, 255, 255, 0.92) 0%, transparent 48%),
+    radial-gradient(circle at 86% 78%, rgba(226, 229, 234, 0.65) 0%, transparent 52%),
+    linear-gradient(180deg, #F4F5F7 0%, #EAECEF 55%, #E5E7EB 100%);
+}
+.dark .chat-mesh-bg {
+  background:
+    radial-gradient(circle at 20% 14%, rgba(255, 255, 255, 0.05) 0%, transparent 46%),
+    radial-gradient(circle at 82% 84%, rgba(161, 161, 170, 0.04) 0%, transparent 50%),
+    linear-gradient(180deg, #121315 0%, #18191D 58%, #1F2024 100%);
+}
+
+/* Leaflet OpenStreetMap monochrome & dark-mode integration */
+.leaflet-container {
+  font-family: inherit;
+  background: #EAECEF;
+}
+.dark .leaflet-container {
+  background: #16181D;
+}
+.dark .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(90%) contrast(92%) saturate(75%);
+}
+.nccu-leaflet-div-icon {
+  background: transparent;
+  border: none;
+}
+
+/* Order Complete Screen Edge Gradient Glow Overlay (1.6s pure CSS compositor animation) */
+@keyframes edgeGlowPerimeter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.985);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  68% {
+    opacity: 0.92;
+    transform: translate3d(0, -4px, 0) scale(1.004);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(1.01);
+  }
+}
+
+@keyframes edgeSweepUp {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 35%, 0);
+  }
+  28% {
+    opacity: 1;
+    transform: translate3d(0, 0%, 0);
+  }
+  78% {
+    opacity: 0.85;
+    transform: translate3d(0, -18%, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -32%, 0);
+  }
+}
+
+@keyframes completePillFade {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.92);
+  }
+  16% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  80% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0) scale(0.97);
+  }
+}
+
+@keyframes checkStrokeDraw {
+  0% {
+    stroke-dashoffset: 36;
+  }
+  30% {
+    stroke-dashoffset: 36;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.order-complete-edge-glow {
+  animation: edgeGlowPerimeter 1.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.order-complete-edge-sweep {
+  animation: edgeSweepUp 1.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.order-complete-pill {
+  animation: completePillFade 1.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.order-complete-check-path {
+  stroke-dasharray: 36;
+  stroke-dashoffset: 36;
+  animation: checkStrokeDraw 0.65s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+/* Liquid Trust Score Pulse, Emerald Ripple Glow, and Floating +Delta Tag */
+@keyframes trustNumberElasticPop {
+  0% {
+    transform: scale(1);
+  }
+  42% {
+    transform: scale(1.14);
+  }
+  74% {
+    transform: scale(0.98);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes trustEmeraldRipple {
+  0% {
+    opacity: 0.72;
+    transform: scale(0.84);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+}
+
+@keyframes trustDeltaFloatUp {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.85);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  75% {
+    opacity: 1;
+    transform: translate3d(0, -14px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -22px, 0) scale(0.95);
+  }
+}
+
+.trust-score-pop {
+  animation: trustNumberElasticPop 0.52s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+.trust-emerald-ripple {
+  animation: trustEmeraldRipple 0.9s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.trust-delta-float {
+  animation: trustDeltaFloatUp 1.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+

@@ -1,0 +1,351 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "NCCU verified member profile stored under users/{userId}",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nccuEmail": { "type": "string", "format": "email", "maxLength": 128, "pattern": "^[a-zA-Z0-9._%+\\-]+@g\\.nccu\\.edu\\.tw$" },
+        "studentId": { "type": "string", "maxLength": 64 },
+        "nickname": { "type": "string", "maxLength": 64 },
+        "realName": { "type": "string", "maxLength": 64 },
+        "biologicalSex": { "type": "string", "enum": ["female", "male"] },
+        "department": { "type": "string", "maxLength": 64 },
+        "year": { "type": "string", "maxLength": 32 },
+        "majorGrade": { "type": "string", "maxLength": 64 },
+        "doubleMajors": { "type": "array" },
+        "minors": { "type": "array" },
+        "programs": { "type": "array" },
+        "dormLocation": { "type": "string", "maxLength": 64 },
+        "bio": { "type": "string", "maxLength": 300 },
+        "avatar": { "type": "string", "maxLength": 240000 },
+        "gender": { "type": "string", "enum": ["female", "male", "undisclosed", "other"] },
+        "zone": { "type": "string", "enum": ["downhill", "uphill", "dorms", "off_campus"] },
+        "canTutorSubjects": { "type": "array" },
+        "subscribedTags": { "type": "array" },
+        "boundPaymentGateways": { "type": "array" },
+        "trustScore": { "type": "number" },
+        "helpCount": { "type": "number" },
+        "completedTasks": { "type": "number" },
+        "maliciousReportCount": { "type": "number" },
+        "moderationPenaltyPoints": { "type": "number" },
+        "reportSuspendedUntil": { "type": "number" },
+        "isVerifiedStudent": { "type": "boolean" },
+        "isProfileSetup": { "type": "boolean" },
+        "seenTips": { "type": "object", "description": "One-time contextual feature tips dismissal flags" },
+        "autoCalendarSync": { "type": "boolean" },
+        "bookmarkedTaskIds": { "type": "array" },
+        "blockedUsers": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nccuEmail", "nickname", "isVerifiedStudent", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Sanitized non-PII campus profile visible upon mutual reveal stored under public_profiles/{userId}",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nickname": { "type": "string", "maxLength": 64 },
+        "avatar": { "type": "string", "maxLength": 240000 },
+        "biologicalSex": { "type": "string", "enum": ["female", "male"] },
+        "department": { "type": "string", "maxLength": 64 },
+        "year": { "type": "string", "maxLength": 32 },
+        "majorGrade": { "type": "string", "maxLength": 64 },
+        "doubleMajors": { "type": "array" },
+        "minors": { "type": "array" },
+        "programs": { "type": "array" },
+        "dormLocation": { "type": "string", "maxLength": 64 },
+        "bio": { "type": "string", "maxLength": 300 },
+        "zone": { "type": "string", "enum": ["downhill", "uphill", "dorms", "off_campus"] },
+        "canTutorSubjects": { "type": "array" },
+        "subscribedTags": { "type": "array" },
+        "trustScore": { "type": "number" },
+        "helpCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nickname", "trustScore", "helpCount", "updatedAt"]
+    },
+    "TaskItem": {
+      "title": "TaskItem",
+      "description": "Campus mutual-aid task stored in tasks/{taskId}",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 160 },
+        "titleEn": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "descriptionEn": { "type": "string", "maxLength": 2000 },
+        "category": { "type": "string", "enum": ["leftovers", "emergency", "lost_found", "traffic", "marketplace", "rental", "tutor", "skill", "group_buy", "online_survey", "other"] },
+        "mutualDirection": { "type": "string", "enum": ["seeking_help", "offering_help"] },
+        "tutorThreshold": { "type": "string", "maxLength": 200 },
+        "isOnline": { "type": "boolean" },
+        "imageUrl": { "type": "string", "maxLength": 240000 },
+        "location": { "type": "string", "maxLength": 100 },
+        "locationZone": { "type": "string", "enum": ["downhill", "uphill", "dorms", "off_campus"] },
+        "locationLat": { "type": "number" },
+        "locationLng": { "type": "number" },
+        "price": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash_meetup", "pre_transfer", "free_aid"] },
+        "paymentDirection": { "type": "string", "enum": ["creator_pays", "accepter_pays", "free"] },
+        "paymentNote": { "type": "string", "maxLength": 200 },
+        "payerRole": { "type": "string", "enum": ["creator", "fulfiller"] },
+        "quantity": { "type": "number" },
+        "remainingQuantity": { "type": "number" },
+        "totalQuota": { "type": "number" },
+        "isAnonymous": { "type": "boolean" },
+        "isFemaleDormOnly": { "type": "boolean" },
+        "sexRestriction": { "type": "string", "enum": ["none", "female", "male"] },
+        "femaleOnlyRecommended": { "type": "boolean" },
+        "tags": { "type": "array" },
+        "creatorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorName": { "type": "string", "maxLength": 64 },
+        "creatorRealName": { "type": "string", "maxLength": 64 },
+        "creatorEmail": { "type": "string", "maxLength": 128 },
+        "creatorTrustScore": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "open", "in_progress", "completed", "closed", "expired", "cancelled"] },
+        "cancelledByOrderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "timeOption": { "type": "string", "maxLength": 32 },
+        "remainingMinutes": { "type": "number" },
+        "expireAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "description", "category", "location", "price", "paymentMethod", "isAnonymous", "creatorUid", "creatorName", "creatorEmail", "status", "createdAt", "updatedAt", "expireAt"]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "Independent child order & 1-on-1 chat room stored in orders/{orderId}",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskCategory": { "type": "string", "enum": ["leftovers", "emergency", "lost_found", "traffic", "marketplace", "rental", "tutor", "skill", "group_buy", "online_survey", "other"] },
+        "taskTitle": { "type": "string", "maxLength": 160 },
+        "taskLocation": { "type": "string", "maxLength": 100 },
+        "taskPrice": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash_meetup", "pre_transfer", "free_aid"] },
+        "paymentDirection": { "type": "string", "enum": ["creator_pays", "accepter_pays", "free"] },
+        "paymentNote": { "type": "string", "maxLength": 200 },
+        "payerRole": { "type": "string", "enum": ["creator", "fulfiller"] },
+        "taskExpireAt": { "type": "number" },
+        "isFemaleDormOnly": { "type": "boolean" },
+        "sexRestriction": { "type": "string", "enum": ["none", "female", "male"] },
+        "creatorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorName": { "type": "string", "maxLength": 64 },
+        "creatorRealName": { "type": "string", "maxLength": 64 },
+        "creatorAnonymous": { "type": "boolean" },
+        "accepterUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accepterName": { "type": "string", "maxLength": 64 },
+        "accepterRealName": { "type": "string", "maxLength": 64 },
+        "accepterAnonymous": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending_approval", "pending_confirm", "in_progress", "under_review", "reported", "terminated_violation", "completed", "disputed", "cancelled"] },
+        "preReportStatus": { "type": "string", "enum": ["pending_approval", "pending_confirm", "in_progress", "completed"] },
+        "creatorPaidConfirmed": { "type": "boolean" },
+        "accepterPaidConfirmed": { "type": "boolean" },
+        "creatorDoneConfirmed": { "type": "boolean" },
+        "accepterDoneConfirmed": { "type": "boolean" },
+        "revealCreator": { "type": "boolean" },
+        "revealAccepter": { "type": "boolean" },
+        "completedAtMs": { "type": "number" },
+        "disputeReason": { "type": "string", "maxLength": 1000 },
+        "disputedByUid": { "type": "string", "maxLength": 128 },
+        "reportedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportedTargetUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "frozenAtMs": { "type": "number" },
+        "canNoFaultCancel": { "type": "boolean" },
+        "safetyCheckResumed": { "type": "boolean" },
+        "noFaultCancelledByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cancelRequestedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cancelRequestedAtMs": { "type": "number" },
+        "creatorReportDismissed": { "type": "boolean" },
+        "accepterReportDismissed": { "type": "boolean" },
+        "lastMessageText": { "type": "string", "maxLength": 200 },
+        "lastMessageSenderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastMessageAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["taskId", "taskTitle", "taskLocation", "taskPrice", "paymentMethod", "creatorUid", "creatorName", "creatorAnonymous", "accepterUid", "accepterName", "accepterAnonymous", "status", "creatorPaidConfirmed", "accepterPaidConfirmed", "creatorDoneConfirmed", "accepterDoneConfirmed", "revealCreator", "revealAccepter", "createdAt", "updatedAt"]
+    },
+    "OrderMessage": {
+      "title": "OrderMessage",
+      "description": "1-on-1 message under orders/{orderId}/messages/{messageId}",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string", "maxLength": 1000 },
+        "imageUrl": { "type": "string", "maxLength": 240000 },
+        "senderUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["text", "senderUid", "senderName", "createdAt"]
+    },
+    "ReviewItem": {
+      "title": "ReviewItem",
+      "description": "Mutual post-completion rating & review stored under reviews/{reviewId}",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskTitle": { "type": "string", "maxLength": 160 },
+        "taskCategory": { "type": "string", "enum": ["leftovers", "emergency", "lost_found", "traffic", "marketplace", "rental", "tutor", "skill", "group_buy", "online_survey", "other"] },
+        "paymentDirection": { "type": "string", "enum": ["creator_pays", "accepter_pays", "free"] },
+        "reviewerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reviewerName": { "type": "string", "maxLength": 64 },
+        "revieweeUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rating": { "type": "number" },
+        "tags": { "type": "array" },
+        "comment": { "type": "string", "maxLength": 500 },
+        "photoUrl": { "type": "string", "maxLength": 240000 },
+        "scoreDelta": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "taskId", "taskCategory", "reviewerUid", "reviewerName", "revieweeUid", "rating", "scoreDelta", "createdAt"]
+    },
+    "ReportItem": {
+      "title": "ReportItem",
+      "description": "Structured safety or dispute report with evidence stored under reports/{reportId}",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskTitle": { "type": "string", "maxLength": 160 },
+        "reporterUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reporterEmail": { "type": "string", "maxLength": 128 },
+        "reportedUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportedName": { "type": "string", "maxLength": 64 },
+        "reasonCategory": { "type": "string", "enum": ["no_show", "money_dispute", "harassment", "impersonation", "malicious_cancel", "fraud", "sex_change_request", "dangerous_items", "verbal_abuse", "sex_restriction_violation", "spam", "ai_moderation_appeal", "other"] },
+        "description": { "type": "string", "maxLength": 1000 },
+        "evidenceUrl": { "type": "string", "maxLength": 250000 },
+        "status": { "type": "string", "enum": ["pending", "pending_review", "submitted", "frozen_escrow", "confirmed_violation", "dismissed", "malicious_report"] },
+        "aiSummary": { "type": "string", "maxLength": 1000 },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["taskId", "reporterUid", "reasonCategory", "description", "status", "createdAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "System, admin report, keyword match, and violation notifications under notifications/{notificationId}",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["violation_confirmed", "report_resolved", "malicious_report_warning", "system", "admin_report", "keyword_match"] },
+        "title": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "maxLength": 128 },
+        "pushedAt": { "type": "number" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "type", "title", "message", "read", "createdAt"]
+    },
+    "FeedbackItem": {
+      "title": "FeedbackItem",
+      "description": "Direct user feedback, sex change request, or support inquiry stored under feedbacks/{feedbackId}",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 128, "pattern": "^[a-zA-Z0-9._%+\\-]+@g\\.nccu\\.edu\\.tw$" },
+        "nickname": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "enum": ["bug_report", "sex_change", "suggestion", "appeal", "review_appeal"] },
+        "content": { "type": "string", "maxLength": 2000 },
+        "penaltyPoints": { "type": "number" },
+        "appealRestored": { "type": "boolean" },
+        "reviewId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reportId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "penaltyEventId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "evidenceUrl": { "type": "string", "maxLength": 240000 },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "resolved"] },
+        "adminReply": { "type": "string", "maxLength": 1000 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "nickname", "category", "content", "status", "createdAt", "updatedAt"]
+    },
+    "ModerationPenaltyItem": {
+      "title": "ModerationPenaltyItem",
+      "description": "Per-event AI safety moderation deduction record stored under moderation_penalties/{penaltyId}",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "maxLength": 500 },
+        "contextLabel": { "type": "string", "maxLength": 100 },
+        "points": { "type": "number" },
+        "appealed": { "type": "boolean" },
+        "appealFeedbackId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "restored": { "type": "boolean" },
+        "createdAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "reason", "contextLabel", "points", "appealed", "restored", "createdAt", "createdAtMs"]
+    },
+    "UserBlockItem": {
+      "title": "UserBlockItem",
+      "description": "Bidirectional safety block relationship stored under user_blocks/{blockId}",
+      "type": "object",
+      "properties": {
+        "blockerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedName": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerUid", "blockedUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Verified NCCU member profile (owner or admin read/update)"
+    },
+    "/public_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Sanitized non-PII campus profile for unlocked order participants"
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskItem" },
+      "description": "Campus mutual-aid parent tasks"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderItem" },
+      "description": "Independent child orders & 1-on-1 chat room metadata"
+    },
+    "/orders/{orderId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/OrderMessage" },
+      "description": "1-on-1 messages scoped to participants of the parent order or admins"
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ReviewItem" },
+      "description": "Mutual post-completion ratings and reviews"
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ReportItem" },
+      "description": "Structured abuse and dispute reports pending admin review"
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "Formal user notifications created strictly by admins upon resolution"
+    },
+    "/feedbacks/{feedbackId}": {
+      "schema": { "$ref": "#/entities/FeedbackItem" },
+      "description": "User feedback, appeals & admin support tickets"
+    },
+    "/moderation_penalties/{penaltyId}": {
+      "schema": { "$ref": "#/entities/ModerationPenaltyItem" },
+      "description": "Individual timestamped safety moderation deduction records"
+    },
+    "/user_blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/UserBlockItem" },
+      "description": "Bidirectional user blocking records readable by either party"
+    }
+  }
+}

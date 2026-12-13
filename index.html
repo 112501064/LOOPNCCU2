@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-TW">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#F8FAFC" />
+    <script>
+      (function () {
+        try {
+          var rawPref = localStorage.getItem('nccu_loop_theme_v1') || 'system';
+          var pref = rawPref.replace(/"/g, '');
+          var isDark =
+            pref === 'dark' ||
+            (pref === 'system' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          if (isDark) {
+            document.documentElement.classList.add('dark');
+            var m = document.querySelector('meta[name="theme-color"]');
+            if (m) m.setAttribute('content', '#121316');
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="LOOP NCCU" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <title>LOOP NCCU 政大圈圈 | 政大人專屬的即時校園互助圈</title>
+    <meta name="description" content="LOOP NCCU 政大圈圈 - 專屬政大人的即時校園互助圈，提供即時剩食自取、緊急求救、校園交通共乘、二手市集與第三方履約託管。" />
+    <meta property="og:title" content="LOOP NCCU 政大圈圈 | 政大人專屬的即時校園互助圈" />
+    <meta property="og:description" content="LOOP NCCU 政大圈圈 - 專屬政大人的即時校園互助圈，提供即時剩食自取、緊急求救、校園交通共乘、二手市集與第三方履約託管。" />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+  </head>
+  <body class="ambient-mesh-bg text-slate-900 dark:text-slate-50 antialiased font-sans transition-colors">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+
