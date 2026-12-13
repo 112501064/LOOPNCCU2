@@ -22,11 +22,13 @@ import {
   Plus,
   X,
   GraduationCap,
+  Eye,
 } from 'lucide-react';
 
 interface OnboardingGateProps {
   onComplete: (userProfile: Partial<UserProfile>) => void;
   onExistingAccountLogin?: (userProfile: Partial<UserProfile>) => void;
+  onGuestLogin?: () => Promise<void> | void;
   onQuickDemoLogin?: () => void;
   lang: Language;
   onToggleLang: () => void;
@@ -40,6 +42,7 @@ const PROGRAM_SUGGESTIONS = ['金融科技學程', '創意實驗室', '人工智
 export const OnboardingGate: React.FC<OnboardingGateProps> = ({
   onComplete,
   onExistingAccountLogin,
+  onGuestLogin,
   onQuickDemoLogin,
   lang,
   onToggleLang,
@@ -48,6 +51,7 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
 
   // Step 1: Firebase Google Authentication (Strictly @g.nccu.edu.tw ONLY)
   const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
+  const [isGuestSigningIn, setIsGuestSigningIn] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string>('');
   const [verifiedUid, setVerifiedUid] = useState<string>('');
   const [verifiedEmail, setVerifiedEmail] = useState<string>('');
@@ -401,6 +405,39 @@ export const OnboardingGate: React.FC<OnboardingGateProps> = ({
                         : 'Sign in with NCCU Google Account'}
                   </span>
                 </button>
+
+                {onGuestLogin && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (isSigningIn || isGuestSigningIn) return;
+                      setAuthError('');
+                      setIsGuestSigningIn(true);
+                      try {
+                        await onGuestLogin();
+                      } finally {
+                        setIsGuestSigningIn(false);
+                      }
+                    }}
+                    disabled={isSigningIn || isGuestSigningIn}
+                    className="w-full py-3 px-5 rounded-full border border-slate-300/80 dark:border-white/20 bg-white/65 dark:bg-white/[0.07] hover:bg-white/90 dark:hover:bg-white/[0.13] text-slate-700 dark:text-neutral-200 text-xs font-bold backdrop-blur-md shadow-2xs transition-all active:scale-[0.99] disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {isGuestSigningIn ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-slate-600 dark:text-neutral-300" />
+                    ) : (
+                      <Eye className="w-4 h-4 text-slate-600 dark:text-neutral-300 shrink-0" />
+                    )}
+                    <span>
+                      {isGuestSigningIn
+                        ? lang === 'zh'
+                          ? '正在進入訪客模式...'
+                          : 'Entering Guest Mode...'
+                        : lang === 'zh'
+                          ? '訪客快速體驗（不需政大信箱）'
+                          : 'Guest Quick Preview (No NCCU Email)'}
+                    </span>
+                  </button>
+                )}
 
                 {authError && (
                   <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 flex items-center gap-2 text-rose-700 dark:text-rose-300 text-xs font-semibold">

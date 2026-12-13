@@ -10,7 +10,7 @@ import {
 } from './utils/glass';
 import { PrimaryTaskCategory, getCategoryLabel } from './utils/categories';
 import { triggerHaptic } from './utils/haptics';
-import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
+import { onAuthStateChanged, signInAnonymously, signOut, User as FirebaseUser } from 'firebase/auth';
 import {
   doc,
   getDoc,
@@ -122,6 +122,7 @@ import {
 
 const STORAGE_KEYS = {
   ONBOARDED: 'nccu_loop_onboarded_v1',
+  GUEST_MODE: 'nccu_loop_guest_mode_v1',
   USER: 'nccu_loop_user_v1',
   POSTS: 'nccu_loop_posts_v1',
   DRAFTS: 'nccu_loop_drafts_v1',
@@ -845,13 +846,16 @@ export default function App() {
     readStorage<UserProfile>(STORAGE_KEYS.USER, DEMO_USERS[0])
   );
 
-  // Firebase Auth state (Strictly @g.nccu.edu.tw ONLY)
+  // Firebase Auth state (Strictly @g.nccu.edu.tw ONLY for verified actions; Guest mode supports anonymous/local read-only preview)
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(() => auth.currentUser);
   const [userDocExists, setUserDocExists] = useState<boolean>(false);
+  const [isGuestMode, setIsGuestMode] = useState<boolean>(() =>
+    readStorage<boolean>(STORAGE_KEYS.GUEST_MODE, false)
+  );
   const firebaseUid = firebaseUser?.uid || '';
   const firebaseEmail = firebaseUser?.email || '';
   const isFirebaseVerified = Boolean(
-    firebaseUser && isAllowedNccuEmail(firebaseUser.email)
+    firebaseUser && !firebaseUser.isAnonymous && isAllowedNccuEmail(firebaseUser.email)
   );
   const isAdminUser = isAdminEmail(firebaseEmail || currentUser.nccuEmail);
 
@@ -946,7 +950,7 @@ export default function App() {
     localDrafts.forEach((d) => {
       if (!deletedSet.has(d.id) && d.status === 'draft') merged.set(d.id, d);
     });
-    if (isFirebaseVerified) {
+    if (isFirebaseVerified || isGuestMode) {
       firestorePosts.forEach((p) => {
         if (!deletedSet.has(p.id)) merged.set(p.id, p);
       });
@@ -954,7 +958,7 @@ export default function App() {
     return Array.from(merged.values()).sort(
       (a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)
     );
-  }, [INITIAL_POSTS, localPosts, localDrafts, firestorePosts, deletedPostIds, isFirebaseVerified]);
+  }, [INITIAL_POSTS, localPosts, localDrafts, firestorePosts, deletedPostIds, isFirebaseVerified, isGuestMode]);
 
   const orders = useMemo(() => {
     const merged = new Map<string, OrderItem>();
@@ -1642,6 +1646,17 @@ export default function App() {
         return;
       }
 
+      // Anonymous Firebase session used for Guest Quick Preview (read-only)
+      if (fbUser.isAnonymous) {
+        if (!cancelled) {
+          setFirebaseUser(fbUser);
+          setUserDocExists(false);
+          setIsGuestMode(true);
+          setAuthCheckLoading(false);
+        }
+        return;
+      }
+
       const email = fbUser.email?.trim() || '';
       if (!isAllowedNccuEmail(email)) {
         await signOut(auth);
@@ -1654,6 +1669,7 @@ export default function App() {
         return;
       }
 
+      setIsGuestMode(false);
       setFirebaseUser(fbUser);
       setCurrentUser((prev) => ({
         ...prev,
@@ -1703,8 +1719,10 @@ export default function App() {
   };
 
   // Real-time Firestore listener for `tasks` (bounded by limit(50) & primitive deps)
+  // Guests can read all public `open` tasks; `qMine` only runs for verified NCCU accounts.
   useEffect(() => {
-    if (!isFirebaseVerified || !firebaseUid) {
+    const canReadPublicTasks = (isFirebaseVerified && Boolean(firebaseUid)) || isGuestMode;
+    if (!canReadPublicTasks) {
       setFirestorePosts([]);
       setTasksReady(false);
       return;
@@ -1728,7 +1746,6 @@ export default function App() {
     };
 
     const qOpen = query(collection(db, 'tasks'), where('status', '==', 'open'), limit(50));
-    const qMine = query(collection(db, 'tasks'), where('creatorUid', '==', firebaseUid), limit(50));
 
     const unsubOpen = onSnapshot(
       qOpen,
@@ -1741,7 +1758,7 @@ export default function App() {
         mergeAndSetTasks();
       },
       (error) => {
-        if (isQuotaOrOfflineError(error)) {
+        if (isQuotaOrOfflineError(error) || isGuestMode) {
           openSynced = true;
           setTasksReady(true);
           console.warn('Firestore tasks open listener fallback to cache:', error.message);
@@ -1751,29 +1768,33 @@ export default function App() {
       }
     );
 
-    const unsubMine = onSnapshot(
-      qMine,
-      (snapshot) => {
-        mineMap.clear();
-        snapshot.docs.forEach((docSnap) => {
-          mineMap.set(docSnap.id, mapTaskDocToPostItem(docSnap, langRef.current));
-        });
-        mergeAndSetTasks();
-      },
-      (error) => {
-        if (isQuotaOrOfflineError(error)) {
-          console.warn('Firestore tasks mine listener fallback to cache:', error.message);
-          return;
+    let unsubMine: (() => void) | null = null;
+    if (isFirebaseVerified && firebaseUid) {
+      const qMine = query(collection(db, 'tasks'), where('creatorUid', '==', firebaseUid), limit(50));
+      unsubMine = onSnapshot(
+        qMine,
+        (snapshot) => {
+          mineMap.clear();
+          snapshot.docs.forEach((docSnap) => {
+            mineMap.set(docSnap.id, mapTaskDocToPostItem(docSnap, langRef.current));
+          });
+          mergeAndSetTasks();
+        },
+        (error) => {
+          if (isQuotaOrOfflineError(error)) {
+            console.warn('Firestore tasks mine listener fallback to cache:', error.message);
+            return;
+          }
+          handleFirestoreError(error, OperationType.LIST, 'tasks');
         }
-        handleFirestoreError(error, OperationType.LIST, 'tasks');
-      }
-    );
+      );
+    }
 
     return () => {
       unsubOpen();
-      unsubMine();
+      unsubMine?.();
     };
-  }, [isFirebaseVerified, firebaseUid]);
+  }, [isFirebaseVerified, firebaseUid, isGuestMode]);
 
   // Safe, idempotent one-time empty-DB starter task check (never overwrites existing real tasks)
   useEffect(() => {
@@ -3731,6 +3752,14 @@ export default function App() {
 
   // Publish new task (or save as draft)
   const handleCreatePost = async (newPostData: Partial<PostItem>): Promise<boolean> => {
+    if (isGuestMode) {
+      showToast(
+        lang === 'zh'
+          ? '訪客模式僅供瀏覽體驗，登入政大信箱即可發布任務'
+          : 'Guest mode is read-only. Sign in with your NCCU email to publish tasks.'
+      );
+      return false;
+    }
     const targetStatus: PostStatus = newPostData.status === 'draft' ? 'draft' : 'open';
     if (targetStatus === 'open' && currentUser.trustScore < 60) {
       showToast(
@@ -4450,6 +4479,14 @@ export default function App() {
 
   // Delete existing task (triggered from in-app confirmation modal)
   const handleRequestDeletePost = (post: PostItem) => {
+    if (isGuestMode) {
+      showToast(
+        lang === 'zh'
+          ? '訪客模式僅供瀏覽體驗，登入政大信箱即可管理任務'
+          : 'Guest mode is read-only. Sign in with your NCCU email to manage tasks.'
+      );
+      return;
+    }
     if (hasActiveOrdersForPost(post.id)) {
       showToast(
         lang === 'zh'
@@ -4517,6 +4554,15 @@ export default function App() {
   const handleApplyAcceptPost = async (
     postId: string
   ): Promise<{ success: boolean; message: string; order?: OrderItem }> => {
+    if (isGuestMode) {
+      return {
+        success: false,
+        message:
+          lang === 'zh'
+            ? '訪客模式僅供瀏覽體驗，登入政大信箱即可接單與發布任務'
+            : 'Guest mode is read-only. Sign in with your NCCU email to apply for tasks.',
+      };
+    }
     const post = posts.find((p) => p.id === postId);
     if (!post) {
       return { success: false, message: lang === 'zh' ? '找不到此任務。' : 'Task not found.' };
@@ -7959,6 +8005,67 @@ export default function App() {
     showToast(`修課證明截圖已核對：已新增「${subjectName}」專長認證！`);
   };
 
+  // Guest Quick Preview Login (calls signInAnonymously with graceful local session bypass)
+  const handleGuestLogin = async () => {
+    let guestUid = 'guest_preview_user';
+    try {
+      const cred = await signInAnonymously(auth);
+      if (cred.user?.uid) {
+        guestUid = cred.user.uid;
+        setFirebaseUser(cred.user);
+      }
+    } catch {
+      // Anonymous Auth may not be enabled yet in Firebase Console; proceed with local Guest Session Bypass.
+      // Public `open` tasks remain readable directly under updated firestore.rules.
+    }
+
+    const guestProfile: UserProfile = {
+      ...DEMO_USERS[0],
+      id: guestUid,
+      nccuEmail: 'guest@preview.local',
+      studentId: 'guest',
+      name: lang === 'zh' ? '訪客體驗' : 'Guest',
+      nickname: lang === 'zh' ? '訪客體驗' : 'Guest',
+      realName: lang === 'zh' ? '訪客模式' : 'Guest Mode',
+      nameEn: 'Guest',
+      department: lang === 'zh' ? '展覽體驗模式' : 'Exhibition Preview',
+      majorGrade: lang === 'zh' ? '訪客體驗中' : 'Guest Preview',
+      doubleMajors: [],
+      minors: [],
+      programs: [],
+      bio: '',
+      isVerifiedStudent: false,
+      isProfileSetup: true,
+      trustScore: 90,
+      helpCount: 0,
+      completedTasks: 0,
+      bookmarkedTaskIds: [],
+      blockedUsers: [],
+      canTutorSubjects: [],
+      subscribedTags: [],
+    };
+
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.GUEST_MODE, JSON.stringify(true));
+      window.localStorage.setItem(STORAGE_KEYS.ONBOARDED, JSON.stringify(true));
+    } catch {
+      // ignore storage quota errors
+    }
+
+    setIsGuestMode(true);
+    setCurrentUser(guestProfile);
+    setUserDocExists(false);
+    setShowFeatureTour(false);
+    setShowPwaGuide(false);
+    setCurrentNavTab('tasks');
+    setIsOnboarded(true);
+    showToast(
+      lang === 'zh'
+        ? '已進入訪客體驗模式，可完整瀏覽所有公開任務與時間軸'
+        : 'Entered Guest Mode. You can browse all public tasks and timeline.'
+    );
+  };
+
   // Logout
   const handleLogout = async () => {
     try {
@@ -7968,11 +8075,13 @@ export default function App() {
     }
     try {
       window.localStorage.removeItem(STORAGE_KEYS.ONBOARDED);
+      window.localStorage.removeItem(STORAGE_KEYS.GUEST_MODE);
       window.localStorage.removeItem(STORAGE_KEYS.USER);
     } catch {
       // ignore
     }
     setFirebaseUser(null);
+    setIsGuestMode(false);
     setUserDocExists(false);
     setActiveChatOrderId(null);
     setReviewModalOrderId(null);
@@ -8169,6 +8278,7 @@ export default function App() {
                 : 'NCCU Google account verified! Welcome to LOOP NCCU.'
             );
           }}
+          onGuestLogin={handleGuestLogin}
           onQuickDemoLogin={
             isDemoEnabled
               ? () => {
@@ -8221,6 +8331,8 @@ export default function App() {
       <AppHeader
         unreadNotificationsCount={unreadNotificationsCount}
         onOpenNotifications={() => setIsNotificationsModalOpen(true)}
+        isGuest={isGuestMode}
+        onSwitchAccount={handleLogout}
         lang={lang}
       />
 
@@ -8383,6 +8495,14 @@ export default function App() {
         activeTab={currentNavTab}
         onChangeTab={(tab) => {
           if (tab === 'post') {
+            if (isGuestMode) {
+              showToast(
+                lang === 'zh'
+                  ? '訪客模式僅供瀏覽體驗，登入政大信箱即可發布任務'
+                  : 'Guest mode is read-only. Sign in with your NCCU email to publish tasks.'
+              );
+              return;
+            }
             if (currentUser.trustScore < 60) {
               showToast(
                 lang === 'zh'
@@ -8398,6 +8518,14 @@ export default function App() {
           }
         }}
         onOpenCreatePost={() => {
+          if (isGuestMode) {
+            showToast(
+              lang === 'zh'
+                ? '訪客模式僅供瀏覽體驗，登入政大信箱即可發布任務'
+                : 'Guest mode is read-only. Sign in with your NCCU email to publish tasks.'
+            );
+            return;
+          }
           if (currentUser.trustScore < 60) {
             showToast(
               lang === 'zh'

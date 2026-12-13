@@ -465,9 +465,10 @@ service cloud.firestore {
 
     // 2. Tasks Collection (Parent tasks independent from child order completion)
     match /tasks/{taskId} {
-      allow get: if isValidId(taskId) && isNccuStudent();
-      allow list: if isNccuStudent()
-        && (resource.data.status == 'open' || resource.data.creatorUid == request.auth.uid || isAdmin());
+      allow get: if isValidId(taskId) && (isNccuStudent() || resource.data.status == 'open');
+      allow list: if (isNccuStudent()
+          && (resource.data.status == 'open' || resource.data.creatorUid == request.auth.uid || isAdmin()))
+        || resource.data.status == 'open';
       allow create: if isValidId(taskId)
         && isNccuStudent()
         && isValidTask(incoming())
