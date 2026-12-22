@@ -21,7 +21,8 @@ import {
 import { I18N } from '../data/i18n';
 import { LIQUID_GLASS_CARD } from '../utils/glass';
 import { triggerHaptic } from '../utils/haptics';
-import { MapPin, Clock, Users, Lock, Bookmark, Globe, Pin } from 'lucide-react';
+import { ScoreBreakdown } from '../utils/recommendationEngine';
+import { MapPin, Clock, Users, Lock, Bookmark, Globe, Pin, Sparkles, BellRing } from 'lucide-react';
 
 interface CleanTaskCardProps {
   post: PostItem;
@@ -32,6 +33,8 @@ interface CleanTaskCardProps {
   isBookmarked?: boolean;
   onToggleBookmark?: (postId: string) => void;
   onClick: () => void;
+  scoreDebug?: ScoreBreakdown;
+  showScoreDebug?: boolean;
   lang: Language;
 }
 
@@ -44,6 +47,8 @@ export const CleanTaskCard: React.FC<CleanTaskCardProps> = ({
   isBookmarked = false,
   onToggleBookmark,
   onClick,
+  scoreDebug,
+  showScoreDebug = false,
   lang,
 }) => {
   const t = I18N[lang];
@@ -119,6 +124,11 @@ export const CleanTaskCard: React.FC<CleanTaskCardProps> = ({
                 aria-hidden="true"
               />
               <span>{getCategoryLabel(post.category, lang)}</span>
+            </span>
+          )}
+          {post.is_guest_post && (
+            <span className="px-2 py-0.5 rounded-lg bg-amber-100/90 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-300/70 dark:border-amber-400/35 font-bold text-[10px]">
+              {lang === 'zh' ? '訪客試發 · 僅本人可見' : 'Guest Preview · Only You'}
             </span>
           )}
           {isExpired && !isCompleted && (
@@ -238,6 +248,104 @@ export const CleanTaskCard: React.FC<CleanTaskCardProps> = ({
           )}
         </div>
       </div>
+
+      {/* Module 3: Dual-Track Recommendation Engine Score Debug Overlay */}
+      {showScoreDebug && scoreDebug && (
+        <div className="rounded-xl bg-slate-900/[0.04] dark:bg-white/[0.06] border border-slate-900/10 dark:border-white/12 px-2.5 py-2 space-y-1.5 text-[10px]">
+          <div className="flex items-center justify-between gap-1.5 flex-wrap">
+            <div className="inline-flex items-center gap-1.5 flex-wrap">
+              <span
+                className={`px-1.5 py-0.5 rounded font-bold tracking-tight ${
+                  scoreDebug.taskType === 'SEEK'
+                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-200 border border-rose-400/30'
+                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-200 border border-emerald-400/30'
+                }`}
+              >
+                {scoreDebug.taskType === 'SEEK'
+                  ? lang === 'zh'
+                    ? '求助 SEEK'
+                    : 'SEEK'
+                  : lang === 'zh'
+                    ? '提供 OFFER'
+                    : 'OFFER'}
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded font-bold inline-flex items-center gap-0.5 ${
+                  scoreDebug.tier === 'PUSH'
+                    ? 'bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-400/40'
+                    : scoreDebug.tier === 'FEED'
+                      ? 'bg-sky-500/15 text-sky-800 dark:text-sky-200 border border-sky-400/30'
+                      : 'bg-slate-500/15 text-slate-600 dark:text-neutral-300 border border-slate-400/25'
+                }`}
+              >
+                {scoreDebug.tier === 'PUSH' && <BellRing className="w-2.5 h-2.5" />}
+                <span>
+                  {scoreDebug.tier === 'PUSH'
+                    ? lang === 'zh'
+                      ? '即時推播候選 (Push)'
+                      : 'Push Candidate'
+                    : scoreDebug.tier === 'FEED'
+                      ? lang === 'zh'
+                        ? '首頁推薦 (Feed)'
+                        : 'Home Feed'
+                      : lang === 'zh'
+                        ? '低權重候補'
+                        : 'Low Priority'}
+                </span>
+              </span>
+              {scoreDebug.wasShuffledForDiversity && (
+                <span className="px-1.5 py-0.5 rounded font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 border border-indigo-400/30">
+                  {lang === 'zh' ? '已防疲勞打散' : 'Shuffled'}
+                </span>
+              )}
+            </div>
+
+            <div className="inline-flex items-center gap-1 font-mono font-extrabold text-slate-900 dark:text-white text-[11px] tabular-nums">
+              <Sparkles className="w-3 h-3 text-indigo-500 dark:text-indigo-300" />
+              <span>{scoreDebug.totalScore} / 100</span>
+            </div>
+          </div>
+
+          {scoreDebug.isColdStart ? (
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-slate-600 dark:text-neutral-300">
+              <span>
+                {lang === 'zh' ? '冷啟動 50/50' : 'Cold Start 50/50'}：
+              </span>
+              <span>
+                {lang === 'zh' ? '基礎話題(50%)' : 'Topic(50%)'}{' '}
+                <strong className="text-slate-900 dark:text-white">+{scoreDebug.coldStartBaseWeighted ?? 0}</strong>
+              </span>
+              <span>
+                {lang === 'zh' ? '最新急迫(50%)' : 'Fresh/Urgent(50%)'}{' '}
+                <strong className="text-slate-900 dark:text-white">+{scoreDebug.coldStartFreshUrgentWeighted ?? 0}</strong>
+              </span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-slate-600 dark:text-neutral-300 tabular-nums">
+              <span>
+                {lang === 'zh' ? `專長(${scoreDebug.weights.skill}%)` : `Skill(${scoreDebug.weights.skill}%)`}{' '}
+                <strong className="text-slate-900 dark:text-white">+{scoreDebug.skillWeighted}</strong>
+              </span>
+              <span>
+                {lang === 'zh' ? `興趣(${scoreDebug.weights.interest}%)` : `Interest(${scoreDebug.weights.interest}%)`}{' '}
+                <strong className="text-slate-900 dark:text-white">+{scoreDebug.interestWeighted}</strong>
+              </span>
+              <span>
+                {lang === 'zh' ? `急迫(${scoreDebug.weights.urgency}%)` : `Urgent(${scoreDebug.weights.urgency}%)`}{' '}
+                <strong className="text-slate-900 dark:text-white">+{scoreDebug.urgencyWeighted}</strong>
+              </span>
+              <span>
+                {lang === 'zh' ? `距離(${scoreDebug.weights.distance}%)` : `Dist(${scoreDebug.weights.distance}%)`}{' '}
+                <strong className="text-slate-900 dark:text-white">+{scoreDebug.distanceWeighted}</strong>
+              </span>
+              <span>
+                {lang === 'zh' ? `公平(${scoreDebug.weights.fairness}%)` : `Fair(${scoreDebug.weights.fairness}%)`}{' '}
+                <strong className="text-slate-900 dark:text-white">+{scoreDebug.fairnessWeighted}</strong>
+              </span>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

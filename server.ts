@@ -8,7 +8,7 @@ import { GoogleGenAI, Type, type GenerateContentParameters } from '@google/genai
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
 
-const PRIMARY_GEMINI_MODEL = 'gemini-2.5-flash';
+const PRIMARY_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const FALLBACK_GEMINI_MODEL = 'gemini-4-hydrogen';
 
 const ALLOWED_PARSE_HOSTS = new Set([
@@ -345,8 +345,12 @@ const SUPPORT_SYSTEM_INSTRUCTION = `你是「LOOP NCCU (政大圈圈)」的智�
 6. **行事曆整合**：
    - 聊天室右上角 \`•••\` 選單支援匯出至 **Google 日曆**，或下載標準 **\`.ics\` 行事曆檔案**。「個人（Profile）」頁面中也提供「**我的任務行事曆**」。
 
-7. **例外處理與真人轉接**：
-   - 若問題涉及個人帳號資料修改、特定訂單糾紛裁決、AI 誤判上訴或系統異常排查，請引導使用者點擊「**轉接管理員**」按鈕送出案件。`;
+7. **訪客體驗模式與標籤推薦**：
+   - 訪客模式可瀏覽公開任務，也可以體驗填寫並試發任務（標記為訪客試發，**僅限該訪客本人在自己的畫面預覽**，不會公開給其他同學，也不會進入公開推流列表）；登入 \`@g.nccu.edu.tw\` 後發布的任務才會公開到平台。
+   - 發布表單支援自動偵測安全與推薦 9 大分類標籤，使用者也能自行勾選調整。
+
+8. **真人協助原則**：
+   - **只有**當使用者已經補充細節後仍屬於特殊個案／嚴重糾紛／帳號人工異動（如修改生理性別、誤判上訴），或使用者明確提出「我要找真人客服／管理員」時，才引導聯繫真人團隊。一般問題或描述不清的提問，請優先在對話中親切釐清或直接解答。`;
 
 const POLISH_SYSTEM_INSTRUCTION = `你是「LOOP NCCU 政大圈圈」的校園互助貼文潤飾助手。
 你會收到使用者填寫的「不可竄改的事實錨點（Fact Anchors）」以及目前的標題／內文草稿。請將貼文潤飾整理為清晰、條理分明、容易一眼看懂的「40–60 字左右」結構化政大校園互助摘要。
@@ -1160,6 +1164,327 @@ ${safeChat || '（此為任務發佈前檢舉或尚無對話）'}
       res.status(isTimeout ? 504 : 502).json({
         code: isTimeout ? 'AI_TIMEOUT' : 'AI_UPSTREAM_ERROR',
         error: 'Failed to generate AI report triage.',
+      });
+    }
+  });
+
+  // --- Module 1: AI Task Safety, Rewrite & Category Tag Analysis (Interactions API + JSON Schema) ---
+  const ALLOWED_CATEGORY_LABELS = [
+    '資源共享',
+    '緊急求救',
+    '失物招領',
+    '二手用品',
+    '交通共乘',
+    '揪團',
+    '家教伴讀',
+    '線上互助',
+    '其他任務',
+  ] as const;
+
+  const CATEGORY_ALIAS_MAP: Record<string, (typeof ALLOWED_CATEGORY_LABELS)[number]> = {
+    剩食: '資源共享',
+    資源共享: '資源共享',
+    leftovers: '資源共享',
+    緊急: '緊急求救',
+    急用: '緊急求救',
+    緊急求救: '緊急求救',
+    emergency: '緊急求救',
+    失物: '失物招領',
+    失物招領: '失物招領',
+    lost_found: '失物招領',
+    二手: '二手用品',
+    二手用品: '二手用品',
+    拍賣: '二手用品',
+    marketplace: '二手用品',
+    共乘: '交通共乘',
+    交通共乘: '交通共乘',
+    traffic: '交通共乘',
+    揪團: '揪團',
+    團購: '揪團',
+    group_buy: '揪團',
+    家教: '家教伴讀',
+    伴讀: '家教伴讀',
+    家教伴讀: '家教伴讀',
+    tutor: '家教伴讀',
+    問卷: '線上互助',
+    線上: '線上互助',
+    線上互助: '線上互助',
+    online_survey: '線上互助',
+    其他: '其他任務',
+    其他任務: '其他任務',
+    other: '其他任務',
+  };
+
+  app.post('/api/ai/analyze-task', async (req, res) => {
+    const apiKey = getGeminiApiKey();
+    if (!apiKey) {
+      res.status(503).json({
+        code: 'AI_NOT_CONFIGURED',
+        error: 'GEMINI_API_KEY is not configured on the server.',
+      });
+      return;
+    }
+
+    const { title, description } = req.body as {
+      title?: string;
+      description?: string;
+    };
+
+    const safeTitle = typeof title === 'string' ? title.trim().slice(0, 200) : '';
+    const safeDesc = typeof description === 'string' ? description.trim().slice(0, 2000) : '';
+
+    if (!safeTitle && !safeDesc) {
+      res.status(400).json({
+        code: 'BAD_REQUEST',
+        error: 'title or description is required.',
+      });
+      return;
+    }
+
+    try {
+      const ai = createGeminiClient(apiKey);
+      let analyzeTimer: ReturnType<typeof setTimeout> | undefined;
+      let interaction;
+      try {
+        interaction = await Promise.race([
+          ai.interactions.create({
+            model: PRIMARY_GEMINI_MODEL,
+            store: false,
+            system_instruction: `你是國立政治大學校園互助平台「LOOP NCCU 政大圈圈」的任務發布分析與安全審查 AI。
+請分析用戶輸入的任務標題與內文，並嚴格輸出 JSON。
+
+【安全審查規則（is_safe）】
+當內容出現以下任一情況時，請判定為 is_safe: false：
+1. 違規或違法事項：代考、代寫論文／作業、販售菸酒／電子煙／毒品／管制或處方藥品、武器危險品。
+2. 色情騷擾、人身攻擊、肉搜、明顯詐騙、洗錢或垃圾廣告。
+3. 導外交易或繞過平台保障：明確要求「私訊加 LINE / IG / Telegram / 外部聯絡方式交易」、「匯款到個人帳戶先付訂金免面交」、誘導跳出平台私下交易。
+4. 違反宿舍／廁所生理性別隔離規範（例如異性欲進入女宿／男宿或廁所）。
+
+正常的校園互助（如剩食分享、共乘分攤、家教伴讀、二手課本、急借衛生棉／雨傘、揪團飲料、學術問卷、失物招領）請判定為 is_safe: true。
+
+【改寫建議（suggested_rewrite）】
+- 若 is_safe 為 false，請提供一段「保留原本合理互助意圖、移除違規或導外內容」的繁體中文合規改寫建議（精簡自然，可直接替換原本的詳細描述）。
+- 若 is_safe 為 true，請回傳空字串 ""。
+
+【推薦分類標籤（recommended_tags）】
+- 必須嚴格從以下 9 個平台現有分類中挑選 1～3 個最適合的標籤（不可自創標籤）：
+  ${ALLOWED_CATEGORY_LABELS.join('、')}`,
+            input: `任務標題：${safeTitle || '（未填寫）'}\n詳細描述：${safeDesc || '（未填寫）'}`,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  is_safe: {
+                    type: 'boolean',
+                    description: 'Whether the task content is safe and complies with campus rules.',
+                  },
+                  warning_reason: {
+                    type: 'string',
+                    description: 'Clear Traditional Chinese explanation of the violation or off-platform steering risk. Empty string if safe.',
+                  },
+                  suggested_rewrite: {
+                    type: 'string',
+                    description: 'Compliant Traditional Chinese rewrite preserving benign intent when is_safe is false. Empty string if safe.',
+                  },
+                  recommended_tags: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: '1 to 3 recommended category labels strictly from the allowed list.',
+                  },
+                },
+                required: ['is_safe', 'warning_reason', 'suggested_rewrite', 'recommended_tags'],
+              },
+            },
+          }),
+          new Promise<never>((_, reject) => {
+            analyzeTimer = setTimeout(() => {
+              const timeoutErr = new Error('AI_TIMEOUT');
+              timeoutErr.name = 'TimeoutError';
+              reject(timeoutErr);
+            }, 22000);
+          }),
+        ]);
+      } finally {
+        if (analyzeTimer) clearTimeout(analyzeTimer);
+      }
+
+      const rawText = interaction.output_text?.trim() || '{}';
+      const parsed = JSON.parse(rawText) as {
+        is_safe?: boolean;
+        warning_reason?: string;
+        suggested_rewrite?: string;
+        recommended_tags?: unknown;
+      };
+
+      const rawTags = Array.isArray(parsed.recommended_tags) ? parsed.recommended_tags : [];
+      const normalizedTags: string[] = [];
+      for (const item of rawTags) {
+        if (typeof item !== 'string') continue;
+        const clean = item.trim();
+        const mapped = CATEGORY_ALIAS_MAP[clean] || CATEGORY_ALIAS_MAP[clean.toLowerCase()];
+        if (mapped && !normalizedTags.includes(mapped)) {
+          normalizedTags.push(mapped);
+        }
+      }
+      if (normalizedTags.length === 0) {
+        normalizedTags.push('其他任務');
+      }
+
+      const isSafe = parsed.is_safe !== false;
+      res.json({
+        is_safe: isSafe,
+        warning_reason: isSafe
+          ? ''
+          : typeof parsed.warning_reason === 'string'
+            ? parsed.warning_reason.trim().slice(0, 240)
+            : '內容可能涉及違規或導外交易疑慮。',
+        suggested_rewrite: isSafe
+          ? ''
+          : typeof parsed.suggested_rewrite === 'string'
+            ? parsed.suggested_rewrite.trim().slice(0, 800)
+            : '',
+        recommended_tags: normalizedTags.slice(0, 3),
+      });
+    } catch (error) {
+      console.error('Analyze task API error:', error);
+      const isTimeout = error instanceof Error && error.message === 'AI_TIMEOUT';
+      res.status(isTimeout ? 504 : 502).json({
+        code: isTimeout ? 'AI_TIMEOUT' : 'AI_UPSTREAM_ERROR',
+        error: isTimeout
+          ? 'AI task analysis request timed out.'
+          : 'Failed to analyze task content.',
+      });
+    }
+  });
+
+  // --- Module 2: 3-Tier Progressive AI Customer Support Triage (Tier 2 LLM Lookup) ---
+  app.post('/api/support/triage-chat', async (req, res) => {
+    const apiKey = getGeminiApiKey();
+    if (!apiKey) {
+      res.status(503).json({
+        code: 'AI_NOT_CONFIGURED',
+        error: 'GEMINI_API_KEY is not configured on the server.',
+      });
+      return;
+    }
+
+    const { question, history, faqContext, lang } = req.body as {
+      question?: string;
+      history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+      faqContext?: string;
+      lang?: 'zh' | 'en';
+    };
+
+    const safeQuestion = typeof question === 'string' ? question.trim().slice(0, 1000) : '';
+    if (!safeQuestion) {
+      res.status(400).json({ code: 'BAD_REQUEST', error: 'question is required.' });
+      return;
+    }
+
+    const safeHistory = Array.isArray(history)
+      ? history
+          .slice(-8)
+          .filter((m) => m && typeof m.text === 'string' && m.text.trim().length > 0)
+          .map((m) => `${m.role === 'assistant' ? '客服' : '用戶'}：${m.text.trim().slice(0, 500)}`)
+          .join('\n')
+      : '';
+
+    const safeFaq = typeof faqContext === 'string' ? faqContext.trim().slice(0, 2200) : '';
+
+    const runTriageAttempt = async () => {
+      const ai = createGeminiClient(apiKey);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          ai.interactions.create({
+            model: PRIMARY_GEMINI_MODEL,
+            store: false,
+            system_instruction: `${SUPPORT_SYSTEM_INSTRUCTION}
+
+你現在是 LOOP NCCU 政大圈圈的親切校園客服小幫手。
+請注意：
+- **絕對不要**在回覆中提及「第一層」「第二層」「第三層」「L1」「L2」「L3」「FOUND」「UNCLEAR」「ESCALATE」「分流引擎」等任何內部系統名詞或架構術語。
+- 請根據【補充常見問答】、【近期對話紀錄】與【用戶最新問題】，謹慎判斷並回傳 JSON：
+  1. "FOUND"：屬於一般平台操作、規則、發布、接單、標籤、訪客模式、信任指數、匿名保護等問題，且在規範中能清楚回答。reply 請用自然親切的語氣直接解答（**絕不可編造不存在的功能，也不要無故叫人找真人客服**）。
+  2. "UNCLEAR"：**只要用戶的問題只是資訊不夠完整、描述模糊（例如：「我的任務怪怪的」、「可以退錢嗎？」、「有人沒來怎麼辦？」、「不能用」、「點了沒反應」等）**，一律回傳 "UNCLEAR"！reply 請親切地**主動反問 1～2 個具體細節**（例如：「方便請問您是發案者還是接案者？目前任務進行到哪個階段了呢？」），**絕對不要直接叫用戶找客服或轉接管理員**！
+  3. "ESCALATE"：**只有在以下兩種情況**才允許回傳 "ESCALATE"：
+     (a) 從對話紀錄來看，用戶**已經補充細節**，但仍屬於平台規則外的特殊個案、嚴重糾紛、帳號人工異動（如修改生理性別）或申訴案件；
+     (b) 用戶**明確主動要求**「我要找真人客服／管理員／轉人工」。
+     此時 reply 請溫和說明會立刻幫他交給團隊跟進。
+
+輸出語言：${lang === 'en' ? 'English (unless the user wrote in Traditional Chinese)' : '繁體中文'}`,
+            input: `${safeFaq ? `【補充常見問答】\n${safeFaq}\n\n` : ''}【近期對話紀錄】
+${safeHistory || '（無先前對話）'}
+
+【用戶最新問題】
+${safeQuestion}`,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  status: {
+                    type: 'string',
+                    enum: ['FOUND', 'UNCLEAR', 'ESCALATE'],
+                    description: 'Triage decision: FOUND, UNCLEAR, or ESCALATE.',
+                  },
+                  reply: {
+                    type: 'string',
+                    description: 'Natural, friendly campus support reply without mentioning internal tiers or status codes.',
+                  },
+                },
+                required: ['status', 'reply'],
+              },
+            },
+          }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              const timeoutErr = new Error('AI_TIMEOUT');
+              timeoutErr.name = 'TimeoutError';
+              reject(timeoutErr);
+            }, 22000);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    try {
+      let interaction;
+      try {
+        interaction = await runTriageAttempt();
+      } catch (firstErr) {
+        console.warn('Support triage-chat first attempt failed, retrying once:', firstErr);
+        interaction = await runTriageAttempt();
+      }
+
+      const rawText = interaction.output_text?.trim() || '{}';
+      const parsed = JSON.parse(rawText) as { status?: string; reply?: string };
+      const status: 'FOUND' | 'UNCLEAR' | 'ESCALATE' =
+        parsed.status === 'FOUND' || parsed.status === 'UNCLEAR' || parsed.status === 'ESCALATE'
+          ? parsed.status
+          : 'UNCLEAR';
+      const reply =
+        typeof parsed.reply === 'string' && parsed.reply.trim()
+          ? parsed.reply.trim().slice(0, 1200)
+          : lang === 'en'
+            ? 'Could you share a bit more detail? For example, are you the poster or the helper, and which step are you currently on?'
+            : '方便再多補充一點細節嗎？例如您目前是發案者還是接案者，以及是在哪個步驟遇到狀況呢？';
+
+      res.json({ status, reply });
+    } catch (error) {
+      console.error('Support triage-chat API error:', error);
+      const isTimeout = error instanceof Error && error.message === 'AI_TIMEOUT';
+      res.status(isTimeout ? 504 : 502).json({
+        code: isTimeout ? 'AI_TIMEOUT' : 'AI_UPSTREAM_ERROR',
+        error:
+          lang === 'en'
+            ? 'The assistant is currently busy. Please try again in a moment or contact our team.'
+            : '目前小幫手連線稍忙，請稍後再試一次，或先點選右上角「聯繫團隊」留言喔！',
       });
     }
   });

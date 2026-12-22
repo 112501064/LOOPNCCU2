@@ -54,12 +54,40 @@ import {
   FileText,
   ChevronDown,
   ShieldCheck,
+  AlertTriangle,
+  Sparkles,
+  CheckCircle2,
+  RefreshCw,
+  Edit3,
 } from 'lucide-react';
-import { getCategoryMeta, normalizeToPrimaryCategory, PrimaryTaskCategory } from '../utils/categories';
+import {
+  getCategoryMeta,
+  normalizeToPrimaryCategory,
+  PRIMARY_TASK_CATEGORIES,
+  PrimaryTaskCategory,
+} from '../utils/categories';
 import { CategoryWheelPicker } from './CategoryWheelPicker';
 import { WheelPicker, WheelPickerOption } from './WheelPicker';
 import { CampusPinPickerMap } from './CampusPinPickerMap';
 import { compressImageFileToDataUrl, moderateTaskContent } from '../utils/aiModeration';
+
+interface AiTaskAnalysisResult {
+  is_safe: boolean;
+  warning_reason: string;
+  suggested_rewrite: string;
+  recommended_tags: string[];
+}
+
+interface SafetyBypassLogEntry {
+  id: string;
+  timestamp: string;
+  title: string;
+  description: string;
+  warningReason: string;
+  acknowledgedLegalResponsibility: boolean;
+}
+
+const AI_SAFETY_LOG_STORAGE_KEY = 'loop_nccu_ai_safety_logs_v1';
 
 interface PostCreateModalProps {
   isOpen: boolean;
@@ -191,6 +219,29 @@ export const PostCreateModal: React.FC<PostCreateModalProps> = ({
   const [isParsingLink, setIsParsingLink] = useState<boolean>(false);
   const [linkParseStatus, setLinkParseStatus] = useState<string>('');
 
+  // Module 1: AI Task Type Auto-Analysis & Safety Gate
+  const [isAnalyzingTask, setIsAnalyzingTask] = useState<boolean>(false);
+  const [analysisError, setAnalysisError] = useState<string>('');
+  const [recommendedTagLabels, setRecommendedTagLabels] = useState<string[]>([]);
+  const [selectedAiTags, setSelectedAiTags] = useState<string[]>([]);
+  const [aiAnalysisMeta, setAiAnalysisMeta] = useState<AiTaskAnalysisResult | null>(null);
+  const [showSafetyWarningModal, setShowSafetyWarningModal] = useState<boolean>(false);
+  const [warningEditChoice, setWarningEditChoice] = useState<'choose' | 'rewrite' | 'legal_confirm'>('choose');
+  const [legalAckChecked, setLegalAckChecked] = useState<boolean>(false);
+  const [lastAnalyzedKey, setLastAnalyzedKey] = useState<string>('');
+  const [safetyBypassCount, setSafetyBypassCount] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(AI_SAFETY_LOG_STORAGE_KEY);
+      const parsed = raw ? (JSON.parse(raw) as SafetyBypassLogEntry[]) : [];
+      return Array.isArray(parsed) ? parsed.length : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const bypassedSafetyTextRef = React.useRef<string>('');
+  const titleInputRef = React.useRef<HTMLInputElement | null>(null);
+  const descInputRef = React.useRef<HTMLTextAreaElement | null>(null);
+
   const visiblePresetLocations = NCCU_LANDMARKS.filter((l) => {
     if (currentUser.biologicalSex === 'male' && l.isFemaleDorm) return false;
     if (currentUser.biologicalSex === 'female' && l.isMaleDorm) return false;
@@ -207,6 +258,16 @@ export const PostCreateModal: React.FC<PostCreateModalProps> = ({
     setManualPostText('');
     setLinkParseStatus('');
     setAiPolishNotice('');
+    setIsAnalyzingTask(false);
+    setAnalysisError('');
+    setRecommendedTagLabels([]);
+    setSelectedAiTags([]);
+    setAiAnalysisMeta(null);
+    setShowSafetyWarningModal(false);
+    setWarningEditChoice('choose');
+    setLegalAckChecked(false);
+    setLastAnalyzedKey('');
+    bypassedSafetyTextRef.current = '';
     if (editingPost) {
       setCategory(editingPost.category);
       setMutualDirection(getEffectiveMutualDirection(editingPost));
@@ -333,6 +394,177 @@ export const PostCreateModal: React.FC<PostCreateModalProps> = ({
       setIsAnonymous(false);
     }
   }, [isOpen, isDormOrRestroomLoc, lockCoreFields, currentUser.biologicalSex]);
+
+  const runAiTaskAnalysis = React.useCallback(
+    async (manual: boolean = false) => {
+      const trimmedTitle = title.trim();
+      const trimmedDesc = description.trim();
+      const combinedKey = `${trimmedTitle}||${trimmedDesc}`;
+      if ((trimmedTitle + trimmedDesc).length < 4) {
+        if (manual) {
+          setAnalysisError(
+            lang === 'zh'
+              ? '請先輸入至少 4 個字的任務標題或描述再進行 AI 分析。'
+              : 'Please enter at least 4 characters in title or description first.'
+          );
+        }
+        return;
+      }
+      if (!manual && (combinedKey === lastAnalyzedKey || bypassedSafetyTextRef.current === combinedKey)) {
+        return;
+      }
+
+      setIsAnalyzingTask(true);
+      setAnalysisError('');
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 20000);
+      try {
+        const res = await fetch('/api/ai/analyze-task', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            title: trimmedTitle,
+            description: trimmedDesc,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as Partial<AiTaskAnalysisResult> & {
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(
+            data.error ||
+              (lang === 'zh'
+                ? 'AI 分析服務暫時無法使用，請稍後再試。'
+                : 'AI analysis service is temporarily unavailable.')
+          );
+        }
+
+        const safeTags = Array.isArray(data.recommended_tags)
+          ? data.recommended_tags.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          : [];
+        const result: AiTaskAnalysisResult = {
+          is_safe: Boolean(data.is_safe),
+          warning_reason: typeof data.warning_reason === 'string' ? data.warning_reason : '',
+          suggested_rewrite: typeof data.suggested_rewrite === 'string' ? data.suggested_rewrite : '',
+          recommended_tags: safeTags,
+        };
+
+        setLastAnalyzedKey(combinedKey);
+        setAiAnalysisMeta(result);
+        setRecommendedTagLabels(safeTags);
+
+        if (result.is_safe) {
+          if (safeTags.length > 0) {
+            setSelectedAiTags(safeTags);
+            const primaryMatch = PRIMARY_TASK_CATEGORIES.find((c) => c.labelZh === safeTags[0]);
+            if (primaryMatch && !lockCoreFields && (!isEditing || isEditingDraft)) {
+              setCategory(primaryMatch.id);
+              if (!mutualDirectionTouched) {
+                setMutualDirection(getEffectiveMutualDirection({ category: primaryMatch.id }));
+              }
+            }
+          }
+          setShowSafetyWarningModal(false);
+        } else {
+          setWarningEditChoice('choose');
+          setLegalAckChecked(false);
+          setShowSafetyWarningModal(true);
+        }
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        setAnalysisError(
+          isAbort
+            ? lang === 'zh'
+              ? 'AI 分析連線逾時，請再試一次。'
+              : 'AI analysis timed out. Please retry.'
+            : err instanceof Error
+              ? err.message
+              : lang === 'zh'
+                ? 'AI 分析失敗，請稍後再試。'
+                : 'AI analysis failed.'
+        );
+      } finally {
+        window.clearTimeout(timer);
+        setIsAnalyzingTask(false);
+      }
+    },
+    [title, description, lang, lastAnalyzedKey, lockCoreFields, isEditing, isEditingDraft, mutualDirectionTouched]
+  );
+
+  // Module 1: 1.5s debounce auto-analysis when editing title or description in Step 1
+  useEffect(() => {
+    if (!isOpen || currentStep !== 1) return;
+    const trimmedCombined = `${title.trim()}${description.trim()}`;
+    if (trimmedCombined.length < 4) return;
+    const key = `${title.trim()}||${description.trim()}`;
+    if (key === lastAnalyzedKey || bypassedSafetyTextRef.current === key) return;
+
+    const timer = window.setTimeout(() => {
+      void runAiTaskAnalysis(false);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, currentStep, title, description, lastAnalyzedKey, runAiTaskAnalysis]);
+
+  const toggleAiTag = (labelZh: string) => {
+    setSelectedAiTags((prev) => {
+      const exists = prev.includes(labelZh);
+      const next = exists ? prev.filter((tLabel) => tLabel !== labelZh) : [...prev, labelZh];
+      if (!exists && !lockCoreFields && (!isEditing || isEditingDraft)) {
+        const matched = PRIMARY_TASK_CATEGORIES.find((c) => c.labelZh === labelZh);
+        if (matched && prev.length === 0) {
+          setCategory(matched.id);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleApplyAiRewrite = () => {
+    if (!aiAnalysisMeta?.suggested_rewrite.trim()) return;
+    const nextDesc = aiAnalysisMeta.suggested_rewrite.trim();
+    setDescription(nextDesc);
+    setLastAnalyzedKey('');
+    setShowSafetyWarningModal(false);
+    setWarningEditChoice('choose');
+    setLegalAckChecked(false);
+    onShowToast?.(
+      lang === 'zh'
+        ? '已套用 AI 建議修改內容，系統將重新驗證安全性！'
+        : 'Applied AI suggested rewrite. Re-verifying safety!'
+    );
+  };
+
+  const handleConfirmLegalBypass = () => {
+    if (!legalAckChecked || !aiAnalysisMeta) return;
+    const key = `${title.trim()}||${description.trim()}`;
+    bypassedSafetyTextRef.current = key;
+    try {
+      const raw = localStorage.getItem(AI_SAFETY_LOG_STORAGE_KEY);
+      const existing = raw ? (JSON.parse(raw) as SafetyBypassLogEntry[]) : [];
+      const nextLog: SafetyBypassLogEntry = {
+        id: `safety_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        title: title.trim(),
+        description: description.trim(),
+        warningReason: aiAnalysisMeta.warning_reason,
+        acknowledgedLegalResponsibility: true,
+      };
+      const updated = [nextLog, ...(Array.isArray(existing) ? existing : [])].slice(0, 50);
+      localStorage.setItem(AI_SAFETY_LOG_STORAGE_KEY, JSON.stringify(updated));
+      setSafetyBypassCount(updated.length);
+    } catch {
+      // ignore storage quota errors
+    }
+    setShowSafetyWarningModal(false);
+    setWarningEditChoice('choose');
+    setLegalAckChecked(false);
+    onShowToast?.(
+      lang === 'zh'
+        ? '已記錄您的責任確認同意，現在可繼續發布此內容。'
+        : 'Legal acknowledgement logged. You may continue publishing.'
+    );
+  };
 
   if (!isOpen) return null;
   const t = I18N[lang];
@@ -724,35 +956,41 @@ export const PostCreateModal: React.FC<PostCreateModalProps> = ({
 
     try {
       if (!asDraft) {
-        let modData = { flagged: false, reasonZh: '', reasonEn: '' };
-        try {
-          modData = await moderateTaskContent({
-            title: title.trim() || editingPost?.title || '',
-            category,
-            tutorThreshold: category === 'tutor' ? tutorThreshold.trim() : '',
-            description: description.trim(),
-            paymentNote: paymentNote.trim(),
-            imageUrl: imageUrl || undefined,
-            location: currentLocName,
-            sexRestriction: hasSexRestriction ? sexRestriction : 'none',
-            userBiologicalSex: currentUser.biologicalSex || '',
-          });
-        } catch {
-          modData = { flagged: false, reasonZh: '', reasonEn: '' };
-        } finally {
+        const currentTextKey = `${title.trim()}||${description.trim()}`;
+        const userBypassedThisText = bypassedSafetyTextRef.current === currentTextKey;
+        if (userBypassedThisText) {
           setIsModerating(false);
-        }
-        if (modData.flagged) {
-          const reason =
-            lang === 'zh'
-              ? modData.reasonZh || '內容可能違反政大校園互助安全或平台規範。'
-              : modData.reasonEn || 'Content violates campus safety or community guidelines.';
-          if (onModerationFlagged) {
-            onModerationFlagged(reason, lang === 'zh' ? '任務發佈安全審核' : 'Task Safety Check');
-          } else {
-            onShowToast?.(lang === 'zh' ? `無法發布：${reason}` : `Cannot publish: ${reason}`);
+        } else {
+          let modData = { flagged: false, reasonZh: '', reasonEn: '' };
+          try {
+            modData = await moderateTaskContent({
+              title: title.trim() || editingPost?.title || '',
+              category,
+              tutorThreshold: category === 'tutor' ? tutorThreshold.trim() : '',
+              description: description.trim(),
+              paymentNote: paymentNote.trim(),
+              imageUrl: imageUrl || undefined,
+              location: currentLocName,
+              sexRestriction: hasSexRestriction ? sexRestriction : 'none',
+              userBiologicalSex: currentUser.biologicalSex || '',
+            });
+          } catch {
+            modData = { flagged: false, reasonZh: '', reasonEn: '' };
+          } finally {
+            setIsModerating(false);
           }
-          return;
+          if (modData.flagged) {
+            const reason =
+              lang === 'zh'
+                ? modData.reasonZh || '內容可能違反政大校園互助安全或平台規範。'
+                : modData.reasonEn || 'Content violates campus safety or community guidelines.';
+            if (onModerationFlagged) {
+              onModerationFlagged(reason, lang === 'zh' ? '任務發佈安全審核' : 'Task Safety Check');
+            } else {
+              onShowToast?.(lang === 'zh' ? `無法發布：${reason}` : `Cannot publish: ${reason}`);
+            }
+            return;
+          }
         }
       }
 
@@ -852,7 +1090,12 @@ export const PostCreateModal: React.FC<PostCreateModalProps> = ({
         descriptionEn: descriptionEn.trim() || undefined,
         imageUrl: imageUrl || undefined,
         isOnline: isOnlineCategory,
-        tags: isOnlineCategory ? [category, '線上進行'] : [category, locName],
+        tags: Array.from(
+          new Set([
+            ...(isOnlineCategory ? [category, '線上進行'] : [category, locName]),
+            ...selectedAiTags,
+          ])
+        ),
         rewardAmount: effectiveReward,
         paymentMethod: isLostFound ? 'free_aid' : paymentMethod,
         paymentDirection: effectiveDirection,
@@ -1348,30 +1591,51 @@ export const PostCreateModal: React.FC<PostCreateModalProps> = ({
 
                 {/* Title */}
                 <div className="space-y-1">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <label className="block text-slate-700 dark:text-slate-200 font-bold">
                       {lang === 'zh' ? '任務標題' : 'Task Title'}
                     </label>
-                    <button
-                      type="button"
-                      onClick={handleAiRefine}
-                      disabled={isRefining}
-                      className="flex items-center gap-1 text-[11px] font-bold text-slate-800 dark:text-neutral-100 bg-white/75 dark:bg-white/10 hover:bg-white dark:hover:bg-white/18 border border-white/85 dark:border-white/15 px-2.5 py-1 rounded-lg transition-all cursor-pointer shadow-2xs"
-                    >
-                      {isRefining ? (
-                        <>
-                          <div className="w-3 h-3 border-2 border-slate-700 dark:border-neutral-200 border-t-transparent rounded-full animate-spin" />
-                          <span>{t.aiRefining}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Wand2 className="w-3 h-3 text-slate-700 dark:text-neutral-200" />
-                          <span>{t.aiRefine}</span>
-                        </>
-                      )}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void runAiTaskAnalysis(true)}
+                        disabled={isAnalyzingTask}
+                        className="flex items-center gap-1 text-[11px] font-bold text-slate-900 dark:text-white bg-indigo-50/90 dark:bg-indigo-500/20 hover:bg-indigo-100 dark:hover:bg-indigo-500/30 border border-indigo-200/80 dark:border-indigo-400/35 px-2.5 py-1 rounded-lg transition-all cursor-pointer shadow-2xs disabled:opacity-50"
+                      >
+                        {isAnalyzingTask ? (
+                          <>
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <span>{lang === 'zh' ? 'AI 分析中...' : 'Analyzing...'}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="w-3 h-3 text-indigo-600 dark:text-indigo-300" />
+                            <span>{lang === 'zh' ? 'AI 分析' : 'AI Analyze'}</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAiRefine}
+                        disabled={isRefining}
+                        className="flex items-center gap-1 text-[11px] font-bold text-slate-800 dark:text-neutral-100 bg-white/75 dark:bg-white/10 hover:bg-white dark:hover:bg-white/18 border border-white/85 dark:border-white/15 px-2.5 py-1 rounded-lg transition-all cursor-pointer shadow-2xs"
+                      >
+                        {isRefining ? (
+                          <>
+                            <div className="w-3 h-3 border-2 border-slate-700 dark:border-neutral-200 border-t-transparent rounded-full animate-spin" />
+                            <span>{t.aiRefining}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Wand2 className="w-3 h-3 text-slate-700 dark:text-neutral-200" />
+                            <span>{t.aiRefine}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                   <input
+                    ref={titleInputRef}
                     type="text"
                     required
                     disabled={lockCoreFields}
@@ -1388,10 +1652,16 @@ export const PostCreateModal: React.FC<PostCreateModalProps> = ({
 
                 {/* Description */}
                 <div>
-                  <label className="block text-slate-700 dark:text-neutral-200 font-bold mb-1">
-                    {lang === 'zh' ? '詳細需求描述' : 'Detailed Description'}
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-slate-700 dark:text-neutral-200 font-bold">
+                      {lang === 'zh' ? '詳細需求描述' : 'Detailed Description'}
+                    </label>
+                    <span className="text-[10px] text-slate-400 dark:text-neutral-400">
+                      {lang === 'zh' ? '停止輸入 1.5 秒自動進行 AI 安全與標籤分析' : 'Auto-analyzes 1.5s after typing'}
+                    </span>
+                  </div>
                   <textarea
+                    ref={descInputRef}
                     rows={3}
                     required
                     value={description}
@@ -1405,6 +1675,106 @@ export const PostCreateModal: React.FC<PostCreateModalProps> = ({
                   />
                   {aiPolishNotice && (
                     <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{aiPolishNotice}</p>
+                  )}
+                  {analysisError && (
+                    <div className="mt-1.5 px-2.5 py-2 rounded-xl bg-rose-50/90 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/80 text-[11px] text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2">
+                      <span>{analysisError}</span>
+                      <button
+                        type="button"
+                        onClick={() => void runAiTaskAnalysis(true)}
+                        className="font-bold inline-flex items-center gap-1 underline underline-offset-2 shrink-0 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>{lang === 'zh' ? '重試' : 'Retry'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Module 1: AI Recommended Category Tag Strip (9 Canonical Categories) */}
+                <div className="p-3 rounded-2xl bg-white/55 dark:bg-white/[0.05] border border-white/75 dark:border-white/12 space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-800 dark:text-neutral-100">
+                      <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-300" />
+                      <span>
+                        {lang === 'zh' ? 'AI 推薦分類標籤（可自由勾選增減）' : 'AI Recommended Tags'}
+                      </span>
+                    </div>
+                    {aiAnalysisMeta?.is_safe && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50/90 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/30 px-2 py-0.5 rounded-full">
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>{lang === 'zh' ? '安全檢測通過' : 'Safe'}</span>
+                      </span>
+                    )}
+                    {aiAnalysisMeta && !aiAnalysisMeta.is_safe && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWarningEditChoice('choose');
+                          setShowSafetyWarningModal(true);
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 dark:text-rose-200 bg-rose-50/90 dark:bg-rose-500/20 border border-rose-200 dark:border-rose-400/40 px-2 py-0.5 rounded-full cursor-pointer"
+                      >
+                        <AlertTriangle className="w-3 h-3" />
+                        <span>
+                          {bypassedSafetyTextRef.current === `${title.trim()}||${description.trim()}`
+                            ? lang === 'zh'
+                              ? '已確認風險同意'
+                              : 'Risk Acknowledged'
+                            : lang === 'zh'
+                              ? '查看風險提醒'
+                              : 'View Warning'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {PRIMARY_TASK_CATEGORIES.map((cat) => {
+                      const isRecommended = recommendedTagLabels.includes(cat.labelZh);
+                      const isSelected = selectedAiTags.includes(cat.labelZh);
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => toggleAiTag(cat.labelZh)}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 border transition-all cursor-pointer ${
+                            isSelected
+                              ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-950 dark:border-white shadow-2xs'
+                              : isRecommended
+                                ? 'bg-indigo-50 text-indigo-800 border-indigo-300 dark:bg-indigo-500/20 dark:text-indigo-200 dark:border-indigo-400/40'
+                                : 'bg-white/65 dark:bg-white/[0.06] text-slate-600 dark:text-neutral-300 border-white/80 dark:border-white/12 hover:bg-white dark:hover:bg-white/12'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3 h-3 shrink-0" />}
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: cat.macaronDotColor }}
+                            aria-hidden="true"
+                          />
+                          <span>{lang === 'zh' ? cat.labelZh : cat.labelEn}</span>
+                          {isRecommended && (
+                            <span
+                              className={`text-[9px] px-1 rounded ${
+                                isSelected
+                                  ? 'bg-white/20 text-white dark:bg-slate-900/15 dark:text-slate-900'
+                                  : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/30 dark:text-indigo-100'
+                              }`}
+                            >
+                              AI
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {safetyBypassCount > 0 && (
+                    <p className="text-[10px] text-slate-500 dark:text-neutral-400">
+                      {lang === 'zh'
+                        ? `本機已同步紀錄 ${safetyBypassCount} 筆風險確認同意聲明（儲存於瀏覽器紀錄）`
+                        : `${safetyBypassCount} safety acknowledgement log(s) stored locally.`}
+                    </p>
                   )}
                 </div>
 
@@ -1977,6 +2347,224 @@ export const PostCreateModal: React.FC<PostCreateModalProps> = ({
                   {lang === 'zh' ? '確認圖釘位置並返回' : 'Confirm Pin Location'}
                 </button>
               </div>
+            </div>
+          </motion.div>
+        </div>
+      )}
+
+      {/* Module 1: AI Safety Warning & Google Docs Gemini-Style Rewrite Diff Modal */}
+      {showSafetyWarningModal && aiAnalysisMeta && (
+        <div className={`fixed inset-0 z-[75] flex items-center justify-center p-4 ${GLASS_MODAL_BACKDROP}`}>
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            transition={SPRING_PHYSICS}
+            className={`relative rounded-[28px] max-w-md w-full overflow-hidden text-xs flex flex-col ${BRIGHT_MODAL_CARD} ${IRIDESCENT_MODAL_FRAME}`}
+          >
+            <div className={`px-5 py-4 flex items-center justify-between gap-2 ${CHARCOAL_MODAL_HEADER}`}>
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-full bg-rose-100 dark:bg-rose-500/20 border border-rose-200 dark:border-rose-400/35 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-300" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    {warningEditChoice === 'legal_confirm'
+                      ? lang === 'zh'
+                        ? '二次確認提醒'
+                        : 'Final Legal Confirmation'
+                      : warningEditChoice === 'rewrite'
+                        ? lang === 'zh'
+                          ? 'AI 建議修改預覽'
+                          : 'AI Suggested Rewrite'
+                        : lang === 'zh'
+                          ? '偵測到疑似違規或導外內容'
+                          : 'Safety / Policy Warning'}
+                  </h4>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSafetyWarningModal(false);
+                  setWarningEditChoice('choose');
+                }}
+                className="w-7 h-7 rounded-full bg-white/60 dark:bg-white/[0.08] flex items-center justify-center text-slate-600 dark:text-neutral-300 cursor-pointer"
+                aria-label={lang === 'zh' ? '關閉' : 'Close'}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {warningEditChoice === 'choose' && (
+                <>
+                  <div className="p-3.5 rounded-2xl bg-rose-50/90 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 space-y-1">
+                    <div className="text-[11px] font-bold text-rose-800 dark:text-rose-200">
+                      {lang === 'zh' ? 'AI 偵測原因' : 'Detected Reason'}
+                    </div>
+                    <p className="text-xs text-rose-900 dark:text-rose-100 leading-relaxed">
+                      {aiAnalysisMeta.warning_reason ||
+                        (lang === 'zh'
+                          ? '內容可能包含違規項目、個資導外或交易風險。'
+                          : 'Content may contain restricted terms or off-platform links.')}
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <p className="font-bold text-slate-900 dark:text-white text-center text-sm">
+                      {lang === 'zh' ? '是否要更改內容？' : 'Would you like to revise this content?'}
+                    </p>
+                    <p className="text-[11px] font-semibold text-slate-600 dark:text-neutral-300">
+                      {lang === 'zh' ? '是，我要修改：' : 'Yes, revise:'}
+                    </p>
+                    <div className="grid grid-cols-1 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setWarningEditChoice('rewrite')}
+                        className={`w-full py-2.5 px-4 rounded-2xl font-bold flex items-center justify-center gap-2 cursor-pointer ${HIGH_CONTRAST_BUTTON}`}
+                      >
+                        <Sparkles className="w-4 h-4" />
+                        <span>{lang === 'zh' ? 'AI 建議修改' : 'AI Suggested Rewrite'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowSafetyWarningModal(false);
+                          window.setTimeout(() => descInputRef.current?.focus(), 60);
+                        }}
+                        className="w-full py-2.5 px-4 rounded-2xl bg-white/75 dark:bg-white/[0.08] border border-white/85 dark:border-white/15 font-bold text-slate-800 dark:text-neutral-100 hover:bg-white dark:hover:bg-white/14 flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                        <span>{lang === 'zh' ? '手動更改' : 'Edit Manually'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-200/70 dark:border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLegalAckChecked(false);
+                        setWarningEditChoice('legal_confirm');
+                      }}
+                      className="w-full py-2 text-[11px] font-bold text-rose-600 dark:text-rose-300 hover:underline cursor-pointer"
+                    >
+                      {lang === 'zh' ? '否，堅持直接發布' : 'No, publish anyway'}
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {warningEditChoice === 'rewrite' && (
+                <>
+                  <div className="space-y-3">
+                    <div className="p-3.5 rounded-2xl bg-rose-50/75 dark:bg-rose-950/35 border border-rose-200/80 dark:border-rose-800/60 space-y-1.5">
+                      <span className="text-[10px] font-bold text-rose-700 dark:text-rose-300 uppercase tracking-wide">
+                        {lang === 'zh' ? '問題原文（建議刪除）' : 'Original Text'}
+                      </span>
+                      <p className="text-xs leading-relaxed text-rose-700 dark:text-rose-200 line-through decoration-rose-500/80 decoration-2 whitespace-pre-wrap">
+                        {description.trim() || title.trim()}
+                      </p>
+                    </div>
+
+                    <div className="p-3.5 rounded-2xl bg-emerald-50/85 dark:bg-emerald-950/40 border border-emerald-200/90 dark:border-emerald-700/60 space-y-1.5">
+                      <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 uppercase tracking-wide inline-flex items-center gap-1">
+                        <Sparkles className="w-3 h-3" />
+                        <span>{lang === 'zh' ? 'AI 合規建議版本' : 'AI Compliant Suggestion'}</span>
+                      </span>
+                      <p className="text-xs leading-relaxed text-slate-900 dark:text-neutral-100 whitespace-pre-wrap font-medium">
+                        {aiAnalysisMeta.suggested_rewrite ||
+                          (lang === 'zh'
+                            ? '希望與政大同學在總圖進行安全互助交流，請透過站內聊天室聯繫，謝絕站外導流。'
+                            : 'Looking to coordinate safely inside NCCU campus via in-app chat only.')}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSafetyWarningModal(false);
+                        setWarningEditChoice('choose');
+                        window.setTimeout(() => descInputRef.current?.focus(), 60);
+                      }}
+                      className="flex-1 py-2.5 rounded-full bg-white/75 dark:bg-white/[0.08] border border-white/85 dark:border-white/15 font-bold text-slate-700 dark:text-neutral-200 cursor-pointer"
+                    >
+                      {lang === 'zh' ? '不同意（返回手動修改）' : 'Decline & Edit'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleApplyAiRewrite}
+                      className={`flex-1 py-2.5 rounded-full font-bold cursor-pointer ${HIGH_CONTRAST_BUTTON}`}
+                    >
+                      {lang === 'zh' ? '同意變更' : 'Accept Changes'}
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {warningEditChoice === 'legal_confirm' && (
+                <>
+                  <div className="p-4 rounded-2xl bg-amber-50/95 dark:bg-amber-950/50 border border-amber-300/80 dark:border-amber-700/70 space-y-2">
+                    <div className="flex items-center gap-1.5 text-amber-900 dark:text-amber-200 font-bold text-xs">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>{lang === 'zh' ? '法律責任與稽核紀錄提醒' : 'Legal Liability Notice'}</span>
+                    </div>
+                    <p className="text-xs text-amber-950 dark:text-amber-100 leading-relaxed">
+                      {lang === 'zh' ? (
+                        <>
+                          此內容涉及違規或導外疑慮，若堅持發布，
+                          <strong className="font-extrabold underline decoration-amber-600">
+                            可能需自行負擔相關法律責任
+                          </strong>
+                          （且系統將同步紀錄）。
+                        </>
+                      ) : (
+                        <>
+                          This content may violate platform or safety rules. If you insist on publishing,{' '}
+                          <strong className="font-extrabold underline">
+                            you may bear personal legal responsibility
+                          </strong>{' '}
+                          (this acknowledgement is logged by the system).
+                        </>
+                      )}
+                    </p>
+                  </div>
+
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/65 dark:bg-white/[0.06] border border-white/80 dark:border-white/12 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={legalAckChecked}
+                      onChange={(e) => setLegalAckChecked(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 accent-rose-600 cursor-pointer shrink-0"
+                    />
+                    <span className="text-[11px] font-semibold text-slate-800 dark:text-neutral-100 leading-snug">
+                      {lang === 'zh'
+                        ? '我已充分了解上述風險，並同意自行負擔發布後可能產生的相關法律責任與紀錄稽核。'
+                        : 'I understand the risks and accept full legal responsibility for publishing this content.'}
+                    </span>
+                  </label>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setWarningEditChoice('choose')}
+                      className="flex-1 py-2.5 rounded-full bg-white/75 dark:bg-white/[0.08] border border-white/85 dark:border-white/15 font-bold text-slate-700 dark:text-neutral-200 cursor-pointer"
+                    >
+                      {lang === 'zh' ? '返回修改' : 'Back'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!legalAckChecked}
+                      onClick={handleConfirmLegalBypass}
+                      className="flex-1 py-2.5 rounded-full font-bold bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {lang === 'zh' ? '確認堅持發布' : 'Confirm & Proceed'}
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </motion.div>
         </div>

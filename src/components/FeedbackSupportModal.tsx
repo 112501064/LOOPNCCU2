@@ -18,6 +18,11 @@ import {
   FeedbackItem,
 } from '../types';
 import {
+  FAQ_CHIPS,
+  matchTier1FaqKeyword,
+  buildFaqContextForLlm,
+} from '../data/supportKnowledgeBase';
+import {
   X,
   Bot,
   Send,
@@ -28,6 +33,8 @@ import {
   ArrowLeft,
   MessageSquareHeart,
   Clock,
+  Download,
+  RotateCcw,
 } from 'lucide-react';
 import { WheelPicker } from './WheelPicker';
 
@@ -46,79 +53,40 @@ interface SupportChatMessage {
   text: string;
   suggestHandoff?: boolean;
   defaultCategory?: FeedbackCategory;
+  isAutoEscalated?: boolean;
 }
 
-const FAQ_CHIPS: Array<{
+interface LocalSupportTicket {
   id: string;
-  zh: string;
-  en: string;
-  category?: FeedbackCategory;
-}> = [
-  {
-    id: 'sex_change',
-    zh: '如何申請變更生理性別？',
-    en: 'How to change biological sex?',
-    category: 'sex_change',
-  },
-  {
-    id: 'trust_score',
-    zh: '信任指數如何計算？',
-    en: 'How is Trust Score calculated?',
-  },
-  {
-    id: 'dispute',
-    zh: '遇到糾紛或惡意檢舉怎麼辦？',
-    en: 'Disputes or false reports?',
-    category: 'appeal',
-  },
-  {
-    id: 'bug_suggestion',
-    zh: '回報系統 Bug / 心得建議',
-    en: 'Report bug / Suggestion',
-    category: 'bug_report',
-  },
-];
+  category: FeedbackCategory;
+  content: string;
+  contactInfo: string;
+  createdAt: string;
+  status: 'open';
+}
 
-function getBuiltinFaqAnswer(
-  faqId: string,
-  lang: Language
-): { text: string; suggestHandoff?: boolean; defaultCategory?: FeedbackCategory } {
-  if (faqId === 'sex_change') {
-    return {
-      suggestHandoff: true,
-      defaultCategory: 'sex_change',
-      text:
-        lang === 'zh'
-          ? 'LOOP NCCU 僅限使用 @g.nccu.edu.tw 政大 Google 教育信箱登入（不支援舊制 @nccu.edu.tw），一人一號。為維護宿舍／廁所限定任務的男女嚴格隔離與安全，註冊後系級、真實姓名與生理性別皆會鎖定防竄改。\n\n若需申請變更生理性別，請點擊右上角的「轉接管理員」，選擇「性別變更申請」並提交說明與證明文件，由管理員人工覆核處理！'
-          : 'LOOP NCCU uses @g.nccu.edu.tw Google accounts only (legacy @nccu.edu.tw is unsupported). Major, real name, and biological sex are locked after signup to enforce dorm/restroom isolation.\n\nTo request a sex change, tap "Contact Admin" and choose "Sex Change Request" with verification proof.',
-    };
+interface UnresolvedSupportLogEntry {
+  id: string;
+  timestamp: string;
+  eventType: 'UNCLEAR' | 'ESCALATE' | 'TICKET_SUBMITTED';
+  userQuestion: string;
+  assistantReply?: string;
+  contactInfo?: string;
+  ticketId?: string;
+}
+
+const SUPPORT_TICKETS_STORAGE_KEY = 'loop_nccu_support_tickets_v1';
+const SUPPORT_UNRESOLVED_STORAGE_KEY = 'loop_nccu_unresolved_support_v1';
+
+function readStorageArray<T>(key: string): T[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
   }
-  if (faqId === 'trust_score') {
-    return {
-      text:
-        lang === 'zh'
-          ? '• 初始分數：新帳號初始信任指數為 90 分（上限 100 分）；低於 60 分將暫停發佈與接單功能。\n• 全站 AI 審核與上訴：發佈任務、個人頭像／簡介、評價與檢舉若觸犯安全紅線將即時扣除 5 分，可針對該筆違規紀錄提出上訴。\n• 加扣分規則：不分任務類型，完成任務獲 4–5 星好評固定 +1 分，收到 1–3 星低星評價固定 -1 分（可附說明與截圖對此評價提出上訴）；經管理員查證屬實違規或惡意檢舉扣 10 分。'
-          : '• Initial Trust Score: 90 (max 100); below 60 pauses posting and claiming.\n• AI Moderation & Appeal: Unsafe text or images are blocked with an immediate -5 deduction, each logged separately with an appeal button.\n• Reviews & Reports: 4–5★ reviews add +1 pt and 1–3★ reviews deduct -1 pt regardless of task type (1–3★ reviews can be appealed with evidence); confirmed violations or malicious reports deduct 10 pts.',
-    };
-  }
-  if (faqId === 'dispute') {
-    return {
-      suggestHandoff: true,
-      defaultCategory: 'appeal',
-      text:
-        lang === 'zh'
-          ? '若合作時遇到放鳥、騷擾或糾紛：\n1. 請點擊聊天室右上角「•••」選單中的「檢舉」，並上傳截圖證據。\n2. 檢舉送出後對話將即時凍結進入管理員審查，並詢問您是否同時封鎖對方。\n3. 經管理員查證屬實違規者扣 10 分；若需補充申訴或 AI 誤判上訴，歡迎點擊「轉接管理員」。'
-          : 'If a dispute occurs:\n1. Open the "•••" menu in chat, tap Report, and upload screenshots.\n2. The chat freezes for admin review and asks whether you want to block the peer.\n3. Tap "Contact Admin" for further assistance or appeals.',
-    };
-  }
-  return {
-    suggestHandoff: true,
-    defaultCategory: 'bug_report',
-    text:
-      lang === 'zh'
-        ? '感謝協助完善 LOOP NCCU！目前已支援「線上互助（填問卷／線上諮詢）」免地點分類、發佈前「儲存草稿」、以及「一鍵匯出 Google 日曆／下載 .ics 檔案」。若遇到問題或建議，請點擊「轉接管理員」提交給我們。'
-        : 'Thanks for helping improve LOOP NCCU! You can also use Online & Surveys tasks, Save Draft, and Calendar export. Tap "Contact Admin" to report bugs or suggest improvements.',
-  };
 }
 
 function getCategoryLabel(cat: FeedbackCategory, lang: Language): string {
@@ -151,19 +119,27 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
       role: 'assistant',
       text:
         lang === 'zh'
-          ? `嗨 ${currentUser.nickname || currentUser.name}！我是 LOOP NCCU 智慧客服小幫手。\n有關帳號安全、信任指數、糾紛處理或操作疑問，都可以點選下方快捷問題或直接輸入提問；若需真人協助，隨時可一鍵轉接管理員。`
-          : `Hi ${currentUser.nickname || currentUser.name}! I'm the LOOP NCCU Support Assistant.\nPick a quick topic below or ask anything. You can also message a human admin anytime.`,
+          ? `嗨 ${currentUser.nickname || currentUser.name}！歡迎來到 LOOP NCCU 客服小幫手。\n有關發布任務、接單流程、標籤推薦或帳號使用疑問，都可以直接輸入或點選下方常見問題；若需要團隊進一步協助，隨時也能點選右上角「聯繫團隊」。`
+          : `Hi ${currentUser.nickname || currentUser.name}! Welcome to LOOP NCCU Support.\nFeel free to ask any question about posting, claiming, tags, or account rules—or tap "Contact Team" anytime if you need human help.`,
     },
   ]);
   const [inputText, setInputText] = useState<string>('');
   const [isAiLoading, setIsAiLoading] = useState<boolean>(false);
   const [aiError, setAiError] = useState<string>('');
 
-  // Stage 2: Direct admin ticket form
-  const [ticketCategory, setTicketCategory] = useState<FeedbackCategory>('bug_report');
+  const [localTickets, setLocalTickets] = useState<LocalSupportTicket[]>(() =>
+    readStorageArray<LocalSupportTicket>(SUPPORT_TICKETS_STORAGE_KEY)
+  );
+  const [unresolvedLogs, setUnresolvedLogs] = useState<UnresolvedSupportLogEntry[]>(() =>
+    readStorageArray<UnresolvedSupportLogEntry>(SUPPORT_UNRESOLVED_STORAGE_KEY)
+  );
+
+  const [ticketCategory, setTicketCategory] = useState<FeedbackCategory>('appeal');
   const [ticketContent, setTicketContent] = useState<string>('');
+  const [contactInfo, setContactInfo] = useState<string>(currentUser.nccuEmail || '');
   const [isSubmittingTicket, setIsSubmittingTicket] = useState<boolean>(false);
   const [ticketSubmitted, setTicketSubmitted] = useState<boolean>(false);
+  const [autoEscalatedHint, setAutoEscalatedHint] = useState<boolean>(false);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -173,17 +149,77 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
     }
   }, [isOpen, stage, messages.length, isAiLoading]);
 
+  useEffect(() => {
+    if (isOpen && !contactInfo && currentUser.nccuEmail) {
+      setContactInfo(currentUser.nccuEmail);
+    }
+  }, [isOpen, contactInfo, currentUser.nccuEmail]);
+
   if (!isOpen) return null;
 
-  const openHandoff = (category?: FeedbackCategory) => {
+  const appendUnresolvedLog = (entry: UnresolvedSupportLogEntry) => {
+    setUnresolvedLogs((prev) => {
+      const next = [entry, ...prev].slice(0, 100);
+      try {
+        localStorage.setItem(SUPPORT_UNRESOLVED_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore quota errors
+      }
+      return next;
+    });
+  };
+
+  const buildConversationSummary = (historyList: SupportChatMessage[]): string => {
+    const recent = historyList.filter((m) => m.id !== 'welcome').slice(-6);
+    if (recent.length === 0) return '';
+    return recent
+      .map((m) => `${m.role === 'user' ? '用戶' : '客服'}：${m.text}`)
+      .join('\n');
+  };
+
+  const openHandoff = (
+    category?: FeedbackCategory,
+    prefillSummary?: string,
+    isAutoEscalated: boolean = false
+  ) => {
     if (category) setTicketCategory(category);
+    if (prefillSummary) {
+      setTicketContent(
+        lang === 'zh'
+          ? `【對話摘要】\n${prefillSummary}\n\n【補充說明】\n`
+          : `[Conversation Summary]\n${prefillSummary}\n\n[Additional Notes]\n`
+      );
+    }
+    setAutoEscalatedHint(isAutoEscalated);
     setTicketSubmitted(false);
     setStage('handoff');
   };
 
-  const handleQuickFaq = (faq: (typeof FAQ_CHIPS)[number]) => {
-    const label = lang === 'zh' ? faq.zh : faq.en;
-    const answer = getBuiltinFaqAnswer(faq.id, lang);
+  const handleExportUnresolvedJson = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      platform: 'LOOP NCCU',
+      unresolvedEvents: unresolvedLogs,
+      submittedTickets: localTickets,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `loop-nccu-support-unresolved-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleQuickFaq = (faqId: string) => {
+    const chip = FAQ_CHIPS.find((f) => f.id === faqId);
+    if (!chip) return;
+    const label = lang === 'zh' ? chip.labelZh : chip.labelEn;
+    const answer = lang === 'zh' ? chip.answerZh : chip.answerEn;
     setAiError('');
     setMessages((prev) => [
       ...prev,
@@ -191,9 +227,9 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
       {
         id: `a_${Date.now() + 1}`,
         role: 'assistant',
-        text: answer.text,
-        suggestHandoff: answer.suggestHandoff,
-        defaultCategory: answer.defaultCategory,
+        text: answer,
+        suggestHandoff: chip.suggestHandoff,
+        defaultCategory: chip.defaultCategory,
       },
     ]);
   };
@@ -213,110 +249,133 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
     setMessages(nextHistory);
     setInputText('');
 
-    // Fast keyword rule match before network call for ultra-snappy FAQ UX
-    const lower = trimmed.toLowerCase();
-    if (
-      (lower.includes('生理性別') || lower.includes('改性別') || lower.includes('sex change')) &&
-      (lower.includes('改') || lower.includes('變') || lower.includes('錯') || lower.includes('change'))
-    ) {
-      const ans = getBuiltinFaqAnswer('sex_change', lang);
+    // Fast local FAQ match (silent to user — feels instant and natural)
+    const matchedFaq = matchTier1FaqKeyword(trimmed);
+    if (matchedFaq) {
       setMessages((prev) => [
         ...prev,
         {
           id: `a_${Date.now() + 1}`,
           role: 'assistant',
-          text: ans.text,
-          suggestHandoff: ans.suggestHandoff,
-          defaultCategory: ans.defaultCategory,
+          text: lang === 'zh' ? matchedFaq.answerZh : matchedFaq.answerEn,
+          suggestHandoff: matchedFaq.suggestHandoff,
+          defaultCategory: matchedFaq.defaultCategory,
         },
       ]);
       return;
     }
 
     setIsAiLoading(true);
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 16000);
+
+    const requestTriage = async () => {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 56000);
+      try {
+        const response = await fetch('/api/support/triage-chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            question: trimmed,
+            lang,
+            faqContext: buildFaqContextForLlm(lang),
+            history: nextHistory
+              .filter((m) => m.id !== 'welcome')
+              .slice(-6)
+              .map((m) => ({ role: m.role, text: m.text })),
+          }),
+        });
+        const payload = (await response.json().catch(() => ({}))) as {
+          status?: 'FOUND' | 'UNCLEAR' | 'ESCALATE';
+          reply?: string;
+          error?: string;
+        };
+        if (!response.ok || !payload.reply?.trim() || !payload.status) {
+          throw new Error('SUPPORT_HTTP_FAILED');
+        }
+        return payload as {
+          status: 'FOUND' | 'UNCLEAR' | 'ESCALATE';
+          reply: string;
+        };
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+    };
 
     try {
-      const response = await fetch('/api/support/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          lang,
-          messages: nextHistory
-            .filter((m) => m.id !== 'welcome')
-            .map((m) => ({ role: m.role, text: m.text })),
-        }),
-      });
+      let payload: { status: 'FOUND' | 'UNCLEAR' | 'ESCALATE'; reply: string };
+      try {
+        payload = await requestTriage();
+      } catch (err) {
+        if (err instanceof TypeError) {
+          payload = await requestTriage();
+        } else {
+          throw err;
+        }
+      }
 
-      const payload = (await response.json().catch(() => ({}))) as {
-        reply?: string;
-        code?: string;
-        error?: string;
-      };
-
-      if (!response.ok || !payload.reply?.trim()) {
-        const isTimeout = response.status === 504 || payload.code === 'AI_TIMEOUT';
-        const gracefulReply =
-          lang === 'zh'
-            ? isTimeout
-              ? '抱歉，目前智慧客服連線較久逾時了。\n若您的問題急需處理或涉及個人帳號／訂單糾紛，歡迎直接點擊下方或右上角的「轉接管理員」按鈕，將有真人管理員為您處理！'
-              : '抱歉，目前智慧客服暫時無法連線回覆。\n若您需要協助或涉及個人帳號／糾紛申訴，請直接點擊「轉接管理員」按鈕留言，政大圈圈管理員會儘速為您處理！'
-            : isTimeout
-              ? 'Sorry, the AI support request timed out. Please tap "Contact Admin" above or below so a human admin can assist you directly.'
-              : 'Sorry, AI support is temporarily unavailable. Please tap "Contact Admin" so our admin team can help you directly.';
-
+      const replyText = payload.reply.trim();
+      if (payload.status === 'FOUND') {
         setMessages((prev) => [
           ...prev,
           {
             id: `a_${Date.now() + 1}`,
             role: 'assistant',
-            text: gracefulReply,
-            suggestHandoff: true,
+            text: replyText,
           },
         ]);
         return;
       }
 
-      const replyText = payload.reply.trim();
-      const shouldSuggestHandoff =
-        replyText.includes('管理員') ||
-        replyText.toLowerCase().includes('admin') ||
-        trimmed.includes('申訴') ||
-        trimmed.includes('檢舉') ||
-        trimmed.includes('舉報') ||
-        trimmed.toLowerCase().includes('bug');
+      if (payload.status === 'UNCLEAR') {
+        appendUnresolvedLog({
+          id: `unres_${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          eventType: 'UNCLEAR',
+          userQuestion: trimmed,
+          assistantReply: replyText,
+        });
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a_${Date.now() + 1}`,
+            role: 'assistant',
+            text: replyText,
+            suggestHandoff: false,
+          },
+        ]);
+        return;
+      }
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a_${Date.now() + 1}`,
-          role: 'assistant',
-          text: replyText,
-          suggestHandoff: shouldSuggestHandoff,
-        },
-      ]);
-    } catch (err) {
-      const isAbort = err instanceof Error && err.name === 'AbortError';
-      const gracefulFallback =
+      appendUnresolvedLog({
+        id: `esc_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        eventType: 'ESCALATE',
+        userQuestion: trimmed,
+        assistantReply: replyText,
+      });
+      const escalatedMsg: SupportChatMessage = {
+        id: `a_${Date.now() + 1}`,
+        role: 'assistant',
+        text: replyText,
+        suggestHandoff: true,
+        isAutoEscalated: true,
+        defaultCategory: 'appeal',
+      };
+      const updatedHistory = [...nextHistory, escalatedMsg];
+      setMessages(updatedHistory);
+
+      const summary = buildConversationSummary(updatedHistory);
+      window.setTimeout(() => {
+        openHandoff('appeal', summary, true);
+      }, 650);
+    } catch {
+      setAiError(
         lang === 'zh'
-          ? isAbort
-            ? '抱歉，智慧客服回應時間過長。\n歡迎直接點擊「轉接管理員」按鈕提交您的問題或申訴，我們將由真人管理員為您處理！'
-            : '抱歉，目前網路連線不穩定，智慧客服暫時無法回覆。\n您可以直接點擊「轉接管理員」按鈕留言，我們會儘快回覆您！'
-          : 'The AI support request timed out or lost connection. Please tap "Contact Admin" to reach a human admin directly.';
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a_${Date.now() + 1}`,
-          role: 'assistant',
-          text: gracefulFallback,
-          suggestHandoff: true,
-        },
-      ]);
+          ? '目前小幫手連線稍忙，請再試一次，或直接點選「聯繫團隊」留言喔！'
+          : 'Support is temporarily busy. Please try again or contact our team.'
+      );
     } finally {
-      window.clearTimeout(timeoutId);
       setIsAiLoading(false);
     }
   };
@@ -326,14 +385,81 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
     if (!ticketContent.trim() || isSubmittingTicket) return;
     setIsSubmittingTicket(true);
     try {
-      const ok = await onSubmitFeedback(ticketCategory, ticketContent.trim());
-      if (ok) {
-        setTicketContent('');
-        setTicketSubmitted(true);
+      const ticketId = `TK-${Date.now().toString().slice(-6)}`;
+      const cleanContact = contactInfo.trim() || currentUser.nccuEmail || '未填寫聯絡方式';
+      const newTicket: LocalSupportTicket = {
+        id: ticketId,
+        category: ticketCategory,
+        content: ticketContent.trim(),
+        contactInfo: cleanContact,
+        createdAt: new Date().toLocaleString('zh-TW'),
+        status: 'open',
+      };
+
+      setLocalTickets((prev) => {
+        const next = [newTicket, ...prev].slice(0, 50);
+        try {
+          localStorage.setItem(SUPPORT_TICKETS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+
+      appendUnresolvedLog({
+        id: `log_tk_${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        eventType: 'TICKET_SUBMITTED',
+        userQuestion: ticketContent.trim(),
+        contactInfo: cleanContact,
+        ticketId,
+      });
+
+      try {
+        await onSubmitFeedback(
+          ticketCategory,
+          `${ticketContent.trim()}\n[聯絡方式：${cleanContact}]`
+        );
+      } catch {
+        // Keep local ticket success intact
       }
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `tk_ok_${Date.now()}`,
+          role: 'assistant',
+          text:
+            lang === 'zh'
+              ? `已成功建立客服單並通知團隊（單號：${ticketId}）。您可在「我的案件」查看處理進度。`
+              : `Support ticket created and team notified (ID: ${ticketId}).`,
+        },
+      ]);
+
+      setTicketContent('');
+      setAutoEscalatedHint(false);
+      setTicketSubmitted(true);
     } finally {
       setIsSubmittingTicket(false);
     }
+  };
+
+  const totalTicketCount = localTickets.length + myFeedbacks.length;
+  const hasConversationStarted = messages.some((m) => m.id !== 'welcome');
+
+  const handleResetConversation = () => {
+    setAiError('');
+    setInputText('');
+    setMessages([
+      {
+        id: 'welcome',
+        role: 'assistant',
+        text:
+          lang === 'zh'
+            ? `嗨 ${currentUser.nickname || currentUser.name}！歡迎來到 LOOP NCCU 客服小幫手。\n有關發布任務、接單流程、標籤推薦或帳號使用疑問，都可以直接輸入或點選下方常見問題；若需要團隊進一步協助，隨時也能點選右上角「聯繫團隊」。`
+            : `Hi ${currentUser.nickname || currentUser.name}! Welcome to LOOP NCCU Support.\nFeel free to ask any question about posting, claiming, tags, or account rules—or tap "Contact Team" anytime if you need human help.`,
+      },
+    ]);
   };
 
   return (
@@ -342,7 +468,7 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
         initial={{ opacity: 0, scale: 0.95, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={SPRING_PHYSICS}
-        className={`relative rounded-[28px] w-full max-w-lg h-[86vh] max-h-[680px] flex flex-col overflow-hidden text-xs ${BRIGHT_MODAL_CARD} ${IRIDESCENT_MODAL_FRAME}`}
+        className={`relative rounded-[28px] w-full max-w-lg h-[88vh] max-h-[700px] flex flex-col overflow-hidden text-xs ${BRIGHT_MODAL_CARD} ${IRIDESCENT_MODAL_FRAME}`}
       >
         {/* Header */}
         <div className={`px-4 pt-[max(env(safe-area-inset-top),14px)] sm:pt-3.5 pb-3.5 flex items-center justify-between gap-2 shrink-0 ${CHARCOAL_MODAL_HEADER}`}>
@@ -352,7 +478,7 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
             </div>
             <div className="min-w-0">
               <h3 className="text-sm font-bold truncate text-slate-900 dark:text-neutral-50">
-                {lang === 'zh' ? 'LOOP NCCU 智慧客服中心' : 'LOOP NCCU Support Center'}
+                {lang === 'zh' ? 'LOOP NCCU 客服小幫手' : 'LOOP NCCU Support'}
               </h3>
             </div>
           </div>
@@ -361,16 +487,17 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
             {stage !== 'handoff' && (
               <button
                 type="button"
-                onClick={() => openHandoff()}
+                onClick={() => openHandoff(undefined, buildConversationSummary(messages), false)}
                 className="px-2.5 py-1.5 rounded-full font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap bg-white/75 dark:bg-white/10 hover:bg-white dark:hover:bg-white/18 border border-white/85 dark:border-white/15 text-slate-800 dark:text-neutral-100 shadow-2xs"
               >
                 <Headphones className="w-3.5 h-3.5 shrink-0" />
-                <span>{lang === 'zh' ? '轉接管理員' : 'Contact Admin'}</span>
+                <span>{lang === 'zh' ? '聯繫團隊' : 'Contact Team'}</span>
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
+              aria-label={lang === 'zh' ? '關閉' : 'Close'}
               className="w-8 h-8 rounded-full bg-white/60 dark:bg-white/[0.08] border border-white/75 dark:border-white/15 flex items-center justify-center text-slate-600 dark:text-neutral-300 hover:text-slate-900 dark:hover:text-white hover:bg-white dark:hover:bg-white/15 cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -378,9 +505,9 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
           </div>
         </div>
 
-        {/* Sub-navigation tabs (100% width) */}
-        <div className="px-3 py-2 bg-white/35 dark:bg-white/[0.04] backdrop-blur-xl border-b border-white/60 dark:border-white/10 shrink-0">
-          <div className={`w-full grid grid-cols-2 gap-1 p-1 rounded-xl ${GLASS_SEGMENTED_BAR}`}>
+        {/* Sub-navigation tabs */}
+        <div className="px-3 py-2 bg-white/35 dark:bg-white/[0.04] backdrop-blur-xl border-b border-white/60 dark:border-white/10 shrink-0 flex items-center gap-2">
+          <div className={`flex-1 grid grid-cols-2 gap-1 p-1 rounded-xl ${GLASS_SEGMENTED_BAR}`}>
             <button
               type="button"
               onClick={() => setStage('chat')}
@@ -390,7 +517,7 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
                   : 'text-slate-600 dark:text-neutral-300'
               }`}
             >
-              {lang === 'zh' ? 'AI 智慧小幫手' : 'AI Assistant'}
+              {lang === 'zh' ? '客服對話' : 'Support Chat'}
             </button>
             <button
               type="button"
@@ -402,16 +529,29 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
               }`}
             >
               <span>{lang === 'zh' ? '我的案件' : 'My Tickets'}</span>
-              {myFeedbacks.length > 0 && (
+              {totalTicketCount > 0 && (
                 <span className={`font-mono ${ICE_BLUE_GLASS_BADGE}`}>
-                  {myFeedbacks.length}
+                  {totalTicketCount}
                 </span>
               )}
             </button>
           </div>
+
+          {stage === 'chat' && hasConversationStarted && (
+            <button
+              type="button"
+              onClick={handleResetConversation}
+              title={lang === 'zh' ? '開啟新對話' : 'New Chat'}
+              aria-label={lang === 'zh' ? '開啟新對話' : 'New Chat'}
+              className="min-h-[38px] px-2.5 rounded-xl bg-white/65 dark:bg-white/[0.08] hover:bg-white dark:hover:bg-white/15 border border-white/80 dark:border-white/15 text-[10px] font-bold text-slate-700 dark:text-neutral-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{lang === 'zh' ? '新對話' : 'New'}</span>
+            </button>
+          )}
         </div>
 
-        {/* Stage 1: AI Chatbot */}
+        {/* Chat Stage */}
         {stage === 'chat' && (
           <>
             <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-white/15 dark:bg-[#121316]/35">
@@ -434,11 +574,17 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
                   {msg.role === 'assistant' && msg.suggestHandoff && (
                     <button
                       type="button"
-                      onClick={() => openHandoff(msg.defaultCategory)}
+                      onClick={() =>
+                        openHandoff(
+                          msg.defaultCategory,
+                          buildConversationSummary(messages),
+                          Boolean(msg.isAutoEscalated)
+                        )
+                      }
                       className={`px-3 py-1.5 rounded-full font-bold text-[11px] inline-flex items-center gap-1.5 cursor-pointer transition-colors ${HIGH_CONTRAST_BUTTON}`}
                     >
                       <Headphones className="w-3.5 h-3.5 shrink-0" />
-                      <span>{lang === 'zh' ? '轉接管理員' : 'Contact Admin'}</span>
+                      <span>{lang === 'zh' ? '填寫客服單聯繫團隊' : 'Submit Support Request'}</span>
                     </button>
                   )}
                 </div>
@@ -448,7 +594,7 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
                 <div className="flex items-start">
                   <div className="bg-white/65 dark:bg-white/[0.08] border border-white/75 dark:border-white/12 rounded-2xl rounded-bl-sm px-3.5 py-2.5 text-slate-500 dark:text-neutral-400 flex items-center gap-2">
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-600 dark:text-neutral-300" />
-                    <span>{lang === 'zh' ? '智慧客服思考中...' : 'Thinking...'}</span>
+                    <span>{lang === 'zh' ? '小幫手正在思考中...' : 'Thinking...'}</span>
                   </div>
                 </div>
               )}
@@ -460,35 +606,37 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
                     <p>{aiError}</p>
                     <button
                       type="button"
-                      onClick={() => openHandoff()}
+                      onClick={() => openHandoff('appeal', buildConversationSummary(messages), false)}
                       className="font-bold underline underline-offset-2 cursor-pointer"
                     >
                       {lang === 'zh'
-                        ? '改為直接留言給真人管理員 →'
-                        : 'Message human admin instead →'}
+                        ? '改為留言給團隊 →'
+                        : 'Leave a message for our team →'}
                     </button>
                   </div>
                 </div>
               )}
 
-              {/* Quick FAQ Buttons */}
-              <div className="pt-2 space-y-1.5">
-                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                  {lang === 'zh' ? '常見問題快捷提問' : 'Quick Questions'}
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {FAQ_CHIPS.map((faq) => (
-                    <button
-                      key={faq.id}
-                      type="button"
-                      onClick={() => handleQuickFaq(faq)}
-                      className="px-2.5 py-1.5 rounded-xl bg-white/60 dark:bg-white/[0.07] hover:bg-white/85 dark:hover:bg-white/15 border border-white/75 dark:border-white/12 text-slate-700 dark:text-neutral-200 text-[11px] font-medium cursor-pointer transition-colors text-left"
-                    >
-                      {lang === 'zh' ? faq.zh : faq.en}
-                    </button>
-                  ))}
+              {/* Quick FAQ Chips — visible only before conversation starts */}
+              {!hasConversationStarted && (
+                <div className="pt-2 space-y-1.5">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                    {lang === 'zh' ? '常見問題' : 'Quick Questions'}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {FAQ_CHIPS.map((faq) => (
+                      <button
+                        key={faq.id}
+                        type="button"
+                        onClick={() => handleQuickFaq(faq.id)}
+                        className="px-2.5 py-1.5 rounded-xl bg-white/60 dark:bg-white/[0.07] hover:bg-white/85 dark:hover:bg-white/15 border border-white/75 dark:border-white/12 text-slate-700 dark:text-neutral-200 text-[11px] font-medium cursor-pointer transition-colors text-left"
+                      >
+                        {lang === 'zh' ? faq.labelZh : faq.labelEn}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div ref={chatEndRef} />
             </div>
@@ -502,8 +650,8 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
                   onChange={(e) => setInputText(e.target.value)}
                   placeholder={
                     lang === 'zh'
-                      ? '輸入你的疑問，或點擊上方快捷問題...'
-                      : 'Ask a question...'
+                      ? '輸入你的問題，我們馬上幫你看看...'
+                      : 'Type your question...'
                   }
                   className="flex-1 bg-white/70 dark:bg-white/[0.08] border border-white/75 dark:border-white/15 rounded-full px-3.5 py-2 text-xs text-slate-900 dark:text-neutral-50 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-slate-900/30 dark:focus:ring-white/30"
                 />
@@ -519,30 +667,41 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
           </>
         )}
 
-        {/* Stage 2: Direct Admin Handoff Form */}
+        {/* Human Handoff Ticket Form */}
         {stage === 'handoff' && (
           <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4 bg-white/15 dark:bg-[#121316]/35">
             <button
               type="button"
-              aria-label={lang === 'zh' ? '返回 AI 客服對話' : 'Back to AI Assistant'}
+              aria-label={lang === 'zh' ? '返回客服對話' : 'Back to Chat'}
               onClick={() => setStage('chat')}
               className="w-9 h-9 rounded-full border border-white/75 dark:border-white/15 bg-white/60 dark:bg-white/[0.07] text-slate-600 dark:text-neutral-300 hover:bg-white/85 dark:hover:bg-white/15 flex items-center justify-center cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
 
+            {autoEscalatedHint && !ticketSubmitted && (
+              <div className="p-3 rounded-xl bg-indigo-50/90 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/70 text-[11px] text-indigo-900 dark:text-indigo-200 flex items-start gap-2">
+                <Headphones className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  {lang === 'zh'
+                    ? '已為您整理剛剛的對話摘要，確認聯絡方式後送出即可交給政大圈圈團隊跟進。'
+                    : 'We pre-filled a summary of your conversation so our team can follow up smoothly.'}
+                </span>
+              </div>
+            )}
+
             {ticketSubmitted ? (
               <div className="p-6 rounded-2xl bg-white/65 dark:bg-white/[0.08] border border-white/80 dark:border-white/15 text-center space-y-3">
-                <CheckCircle2 className="w-10 h-10 text-slate-800 dark:text-neutral-100 mx-auto" />
+                <CheckCircle2 className="w-10 h-10 text-emerald-600 dark:text-emerald-400 mx-auto" />
                 <h4 className="text-sm font-bold text-slate-900 dark:text-neutral-100">
                   {lang === 'zh'
-                    ? '已成功送出給政大圈圈管理員！'
-                    : 'Message Sent to Admin!'}
+                    ? '已成功建立客服單並通知團隊'
+                    : 'Support Ticket Created & Team Notified'}
                 </h4>
                 <p className="text-[11px] text-slate-600 dark:text-neutral-300 leading-relaxed">
                   {lang === 'zh'
-                    ? '您的意見與案件已即時同步至管理員審核後台，管理員回覆後可於「我的案件」或系統通知中查看進度。'
-                    : 'Your inquiry has been synced to the admin console. Check "My Tickets" for updates.'}
+                    ? '案件摘要與聯絡方式已記錄，您隨時可於「我的案件」查看進度。'
+                    : 'Your ticket is saved. Check "My Tickets" anytime for updates.'}
                 </p>
                 <div className="flex items-center justify-center gap-2 pt-2">
                   <button
@@ -557,16 +716,23 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
                     onClick={() => setTicketSubmitted(false)}
                     className="px-4 py-2 rounded-full border border-white/75 dark:border-white/15 bg-white/60 dark:bg-white/[0.07] text-slate-700 dark:text-neutral-200 font-semibold text-xs cursor-pointer"
                   >
-                    {lang === 'zh' ? '再傳一則' : 'Send Another'}
+                    {lang === 'zh' ? '再建一張' : 'New Ticket'}
                   </button>
                 </div>
               </div>
             ) : (
               <form onSubmit={handleSubmitAdminTicket} className="space-y-4">
-                <div className="p-3 rounded-xl bg-white/55 dark:bg-white/[0.06] border border-white/75 dark:border-white/12 text-[11px] text-slate-600 dark:text-neutral-300 leading-relaxed">
-                  {lang === 'zh'
-                    ? `送出帳號：${currentUser.nickname}（${currentUser.nccuEmail}）。訊息將寫入管理員案件佇列並即時處理。`
-                    : `Submitting as ${currentUser.nickname} (${currentUser.nccuEmail}).`}
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-neutral-200 mb-1.5">
+                    {lang === 'zh' ? '聯絡信箱／聯絡方式（可修改）' : 'Contact Info (Editable)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={contactInfo}
+                    onChange={(e) => setContactInfo(e.target.value)}
+                    placeholder={lang === 'zh' ? '例：student@g.nccu.edu.tw' : 'student@g.nccu.edu.tw'}
+                    className="w-full bg-white/65 dark:bg-white/[0.07] border border-white/75 dark:border-white/15 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-neutral-50 focus:outline-none focus:ring-1 focus:ring-slate-900/30 dark:focus:ring-white/30"
+                  />
                 </div>
 
                 <div>
@@ -575,7 +741,7 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
                   </label>
                   <WheelPicker
                     options={(
-                      ['bug_report', 'sex_change', 'suggestion', 'appeal'] as FeedbackCategory[]
+                      ['appeal', 'bug_report', 'sex_change', 'suggestion'] as FeedbackCategory[]
                     ).map((cat) => ({
                       id: cat,
                       label: getCategoryLabel(cat, lang),
@@ -588,22 +754,18 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
 
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 dark:text-neutral-200 mb-1.5">
-                    {lang === 'zh' ? '詳細說明內容 (必填)' : 'Message Details (Required)'}
+                    {lang === 'zh' ? '問題摘要與詳細說明（必填）' : 'Issue Summary & Details (Required)'}
                   </label>
                   <textarea
                     rows={5}
                     required
-                    maxLength={1800}
+                    maxLength={2200}
                     value={ticketContent}
                     onChange={(e) => setTicketContent(e.target.value)}
                     placeholder={
-                      ticketCategory === 'sex_change'
-                        ? lang === 'zh'
-                          ? '請說明註冊時誤選的原因，以及欲修正為「生理男」或「生理女」...'
-                          : 'Explain your sex change request...'
-                        : lang === 'zh'
-                          ? '請詳細描述您遇到的問題、重現步驟、訂單資訊或平台改善建議...'
-                          : 'Describe the issue, suggestion, or appeal details...'
+                      lang === 'zh'
+                        ? '請詳細描述您遇到的問題、重現步驟、訂單資訊或申訴說明...'
+                        : 'Describe your issue, steps, order info, or appeal details...'
                     }
                     className="w-full bg-white/65 dark:bg-white/[0.07] border border-white/75 dark:border-white/15 rounded-xl p-3 text-xs text-slate-900 dark:text-neutral-50 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-slate-900/30 dark:focus:ring-white/30"
                   />
@@ -622,11 +784,11 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
                   <span>
                     {isSubmittingTicket
                       ? lang === 'zh'
-                        ? '傳送中...'
+                        ? '送出中...'
                         : 'Submitting...'
                       : lang === 'zh'
-                        ? '送出留言給管理員'
-                        : 'Submit to Admin'}
+                        ? '送出客服單'
+                        : 'Submit Ticket'}
                   </span>
                 </button>
               </form>
@@ -634,76 +796,123 @@ export const FeedbackSupportModal: React.FC<FeedbackSupportModalProps> = ({
           </div>
         )}
 
-        {/* History Stage: User's Submitted Feedbacks & Admin Replies */}
+        {/* History Stage */}
         {stage === 'history' && (
           <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-white/15 dark:bg-[#121316]/35">
-            {myFeedbacks.length === 0 ? (
+            <div className="flex items-center justify-between gap-2 pb-1">
+              <span className="text-[11px] font-semibold text-slate-600 dark:text-neutral-300">
+                {lang === 'zh'
+                  ? `未解決／轉交紀錄共 ${unresolvedLogs.length} 筆`
+                  : `${unresolvedLogs.length} unresolved event(s)`}
+              </span>
+              <button
+                type="button"
+                onClick={handleExportUnresolvedJson}
+                className="px-2.5 py-1.5 rounded-full bg-white/75 dark:bg-white/[0.1] border border-white/85 dark:border-white/15 text-[11px] font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{lang === 'zh' ? '匯出未解決紀錄 (JSON)' : 'Export Unresolved (JSON)'}</span>
+              </button>
+            </div>
+
+            {localTickets.length === 0 && myFeedbacks.length === 0 ? (
               <div className="p-8 text-center space-y-2 text-slate-400 dark:text-neutral-500">
                 <MessageSquareHeart className="w-8 h-8 mx-auto text-slate-300 dark:text-neutral-600" />
                 <p className="text-xs">
                   {lang === 'zh'
-                    ? '尚無提交給管理員的意見回饋或申訴案件'
+                    ? '尚無提交的客服單或意見回饋案件'
                     : 'No submitted support tickets yet.'}
                 </p>
               </div>
             ) : (
-              myFeedbacks.map((fb) => (
-                <div
-                  key={fb.id}
-                  className="bg-white/60 dark:bg-white/[0.06] border border-white/75 dark:border-white/12 backdrop-blur-xl rounded-2xl p-3.5 space-y-2 shadow-2xs"
-                >
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-1.5">
-                      <span className="px-2 py-0.5 rounded-md bg-white/70 dark:bg-white/[0.08] text-slate-700 dark:text-neutral-200 font-bold text-[10px]">
-                        {getCategoryLabel(fb.category, lang)}
-                      </span>
-                      {fb.appealRestored && (
-                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold">
-                          {lang === 'zh' ? '已恢復 +5 分' : '+5 Restored'}
+              <>
+                {localTickets.map((tk) => (
+                  <div
+                    key={tk.id}
+                    className="bg-white/65 dark:bg-white/[0.07] border border-indigo-200/80 dark:border-indigo-400/25 backdrop-blur-xl rounded-2xl p-3.5 space-y-2 shadow-2xs"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded-md bg-indigo-500/15 text-indigo-800 dark:text-indigo-200 font-bold text-[10px]">
+                          {getCategoryLabel(tk.category, lang)}
                         </span>
-                      )}
+                        <span className="text-[10px] font-mono text-slate-500 dark:text-neutral-400">
+                          {tk.id}
+                        </span>
+                      </div>
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 flex items-center gap-1">
+                        <Clock className="w-2.5 h-2.5" />
+                        <span>{lang === 'zh' ? '已通知團隊處理中' : 'Team Notified'}</span>
+                      </span>
                     </div>
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold flex items-center gap-1 ${
-                        fb.status === 'resolved'
-                          ? 'bg-white/80 dark:bg-white/12 text-slate-900 dark:text-neutral-100 border border-white/85 dark:border-white/20'
-                          : fb.status === 'in_progress'
-                            ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
-                            : 'bg-white/65 dark:bg-white/[0.08] text-slate-600 dark:text-neutral-300'
-                      }`}
-                    >
-                      <Clock className="w-2.5 h-2.5" />
-                      <span>
-                        {fb.status === 'resolved'
-                          ? lang === 'zh'
-                            ? '已回覆結案'
-                            : 'Resolved'
-                          : fb.status === 'in_progress'
+                    <p className="text-xs text-slate-800 dark:text-neutral-100 whitespace-pre-line leading-relaxed">
+                      {tk.content}
+                    </p>
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-neutral-400 font-mono flex-wrap">
+                      <span>{lang === 'zh' ? `聯絡：${tk.contactInfo}` : `Contact: ${tk.contactInfo}`}</span>
+                      <span>{tk.createdAt}</span>
+                    </div>
+                  </div>
+                ))}
+
+                {myFeedbacks.map((fb) => (
+                  <div
+                    key={fb.id}
+                    className="bg-white/60 dark:bg-white/[0.06] border border-white/75 dark:border-white/12 backdrop-blur-xl rounded-2xl p-3.5 space-y-2 shadow-2xs"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded-md bg-white/70 dark:bg-white/[0.08] text-slate-700 dark:text-neutral-200 font-bold text-[10px]">
+                          {getCategoryLabel(fb.category, lang)}
+                        </span>
+                        {fb.appealRestored && (
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold">
+                            {lang === 'zh' ? '已恢復 +5 分' : '+5 Restored'}
+                          </span>
+                        )}
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold flex items-center gap-1 ${
+                          fb.status === 'resolved'
+                            ? 'bg-white/80 dark:bg-white/12 text-slate-900 dark:text-neutral-100 border border-white/85 dark:border-white/20'
+                            : fb.status === 'in_progress'
+                              ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                              : 'bg-white/65 dark:bg-white/[0.08] text-slate-600 dark:text-neutral-300'
+                        }`}
+                      >
+                        <Clock className="w-2.5 h-2.5" />
+                        <span>
+                          {fb.status === 'resolved'
                             ? lang === 'zh'
-                              ? '處理中'
-                              : 'In Progress'
-                            : lang === 'zh'
-                              ? '待管理員處理'
-                              : 'Pending'}
+                              ? '已回覆結案'
+                              : 'Resolved'
+                            : fb.status === 'in_progress'
+                              ? lang === 'zh'
+                                ? '處理中'
+                                : 'In Progress'
+                              : lang === 'zh'
+                                ? '待管理員處理'
+                                : 'Pending'}
+                        </span>
                       </span>
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-800 dark:text-neutral-100 whitespace-pre-line leading-relaxed">
-                    {fb.content}
-                  </p>
-                  {fb.adminReply && (
-                    <div className="p-2.5 rounded-xl bg-white/65 dark:bg-white/[0.08] border border-white/80 dark:border-white/15 text-[11px] text-slate-900 dark:text-neutral-100 space-y-0.5">
-                      <span className="font-bold block">
-                        {lang === 'zh' ? '管理員回覆：' : 'Admin Reply:'}
-                      </span>
-                      <p className="whitespace-pre-line">{fb.adminReply}</p>
                     </div>
-                  )}
-                  <div className="text-[10px] text-slate-400 font-mono">
-                    {fb.createdAt || ''}
+                    <p className="text-xs text-slate-800 dark:text-neutral-100 whitespace-pre-line leading-relaxed">
+                      {fb.content}
+                    </p>
+                    {fb.adminReply && (
+                      <div className="p-2.5 rounded-xl bg-white/65 dark:bg-white/[0.08] border border-white/80 dark:border-white/15 text-[11px] text-slate-900 dark:text-neutral-100 space-y-0.5">
+                        <span className="font-bold block">
+                          {lang === 'zh' ? '管理員回覆：' : 'Admin Reply:'}
+                        </span>
+                        <p className="whitespace-pre-line">{fb.adminReply}</p>
+                      </div>
+                    )}
+                    <div className="text-[10px] text-slate-400 font-mono">
+                      {fb.createdAt || ''}
+                    </div>
                   </div>
-                </div>
-              ))
+                ))}
+              </>
             )}
           </div>
         )}

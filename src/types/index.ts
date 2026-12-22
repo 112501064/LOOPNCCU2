@@ -182,6 +182,7 @@ export interface PostItem {
   creatorAnonAlias?: string;
   isFemaleDormOnly?: boolean;
   sexRestriction?: SexRestriction;
+  is_guest_post?: boolean;
 
   category: PostCategory;
   subcategory?: EmergencySubcategory;

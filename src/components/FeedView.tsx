@@ -29,6 +29,15 @@ import { getCachedTranslation, isPostExpired } from '../utils/formatters';
 import { getEffectiveMutualDirection } from '../config/appConfig';
 import { I18N } from '../data/i18n';
 import {
+  buildAiDemoFeedPosts,
+  DEMO_USER_PERSONAS,
+  DemoPersonaId,
+} from '../data/aiDemoData';
+import {
+  runRecommendationPipeline,
+  ScoreBreakdown,
+} from '../utils/recommendationEngine';
+import {
   GLASS_SEGMENTED_BAR,
   GLASS_SEGMENTED_PILL_ACTIVE,
   HIGH_CONTRAST_BUTTON,
@@ -53,6 +62,8 @@ import {
   Share2,
   ShoppingBag,
   Siren,
+  Sparkles,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -503,8 +514,70 @@ export const FeedView: React.FC<FeedViewProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<CategoryViewSelection>('menu');
   const [directionFilter, setDirectionFilter] = useState<DirectionFilter>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [sortBy, setSortBy] = useState<'latest' | 'closest'>('latest');
+  const [sortBy, setSortBy] = useState<'recommended' | 'latest' | 'closest'>('recommended');
   const [displayMode, setDisplayMode] = useState<FeedDisplayMode>('grid');
+
+  // Module 3: 4-Layer Dual-Track Recommendation Engine & Test User Switcher state
+  const [selectedPersonaId, setSelectedPersonaId] = useState<DemoPersonaId>(() => {
+    try {
+      const saved = window.localStorage.getItem('loop_nccu_demo_persona_v1');
+      if (
+        saved === 'english_student' ||
+        saved === 'law_student' ||
+        saved === 'comm_student' ||
+        saved === 'new_user'
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 'english_student';
+  });
+  const [showScoreDebug, setShowScoreDebug] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('loop_nccu_show_score_debug_v1');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [includeDemoFeed, setIncludeDemoFeed] = useState<boolean>(true);
+
+  const handleSelectPersona = (id: DemoPersonaId) => {
+    setSelectedPersonaId(id);
+    try {
+      window.localStorage.setItem('loop_nccu_demo_persona_v1', id);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleToggleScoreDebug = () => {
+    setShowScoreDebug((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('loop_nccu_show_score_debug_v1', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const activePersona = useMemo(
+    () => DEMO_USER_PERSONAS.find((p) => p.id === selectedPersonaId) ?? DEMO_USER_PERSONAS[0],
+    [selectedPersonaId]
+  );
+
+  // Use a stable 1-minute bucket for demo feed timestamps so cards don't jitter every second
+  const demoMinuteBucket = Math.floor(nowMs / 60000) * 60000;
+  const combinedPosts = useMemo(() => {
+    if (!includeDemoFeed) return posts;
+    const demoPosts = buildAiDemoFeedPosts(demoMinuteBucket);
+    const existingIds = new Set(posts.map((p) => p.id));
+    return [...posts, ...demoPosts.filter((dp) => !existingIds.has(dp.id))];
+  }, [posts, includeDemoFeed, demoMinuteBucket]);
 
   useEffect(() => {
     if (mode === 'tasks') {
@@ -516,7 +589,7 @@ export const FeedView: React.FC<FeedViewProps> = ({
 
   // Base visible posts (respecting strict biological sex isolation & bidirectional user blocking, excluding drafts)
   const allVisiblePosts = useMemo(() => {
-    return posts.filter((p) => {
+    return combinedPosts.filter((p) => {
       if (p.status === 'draft') {
         return false;
       }
@@ -540,7 +613,36 @@ export const FeedView: React.FC<FeedViewProps> = ({
       }
       return true;
     });
-  }, [posts, currentUser.id, currentUser.biologicalSex, blockedPeerUids]);
+  }, [combinedPosts, currentUser.id, currentUser.biologicalSex, blockedPeerUids]);
+
+  // Module 3: Run 4-layer recommendation pipeline over all visible posts
+  const pipelineResult = useMemo(
+    () =>
+      runRecommendationPipeline(
+        allVisiblePosts,
+        activePersona,
+        currentUser.currentCoordinates,
+        nowMs,
+        underReviewTaskIds
+      ),
+    [allVisiblePosts, activePersona, currentUser.currentCoordinates, nowMs, underReviewTaskIds]
+  );
+
+  const scoreByPostId = useMemo(() => {
+    const map = new Map<string, ScoreBreakdown>();
+    pipelineResult.rankedPosts.forEach((item) => {
+      map.set(item.post.id, item.score);
+    });
+    return map;
+  }, [pipelineResult]);
+
+  const diversityRankByPostId = useMemo(() => {
+    const map = new Map<string, number>();
+    pipelineResult.rankedPosts.forEach((item, idx) => {
+      map.set(item.post.id, idx);
+    });
+    return map;
+  }, [pipelineResult]);
 
   const visibleOpenPosts = useMemo(() => {
     return allVisiblePosts.filter((p) => {
@@ -617,6 +719,18 @@ export const FeedView: React.FC<FeedViewProps> = ({
         }
       }
 
+      // Layer 2 Hard Filter enforcement when using Dual-Track Recommendation sort
+      // Keep the current guest user's own preview post visible to them (excluded from public ranking)
+      const isOwnGuestPreview = Boolean(p.is_guest_post && p.creatorId === currentUser.id);
+      if (
+        displayMode === 'grid' &&
+        sortBy === 'recommended' &&
+        !isOwnGuestPreview &&
+        !scoreByPostId.has(p.id)
+      ) {
+        return false;
+      }
+
       if (searchTerms.length > 0) {
         const haystack = [
           p.title,
@@ -683,6 +797,16 @@ export const FeedView: React.FC<FeedViewProps> = ({
       if (a.statusPriority !== b.statusPriority) {
         return a.statusPriority - b.statusPriority;
       }
+      const aOwnGuest = Boolean(a.is_guest_post && a.creatorId === currentUser.id);
+      const bOwnGuest = Boolean(b.is_guest_post && b.creatorId === currentUser.id);
+      if (aOwnGuest !== bOwnGuest) {
+        return aOwnGuest ? -1 : 1;
+      }
+      if (sortBy === 'recommended') {
+        const ra = diversityRankByPostId.get(a.id) ?? 9999;
+        const rb = diversityRankByPostId.get(b.id) ?? 9999;
+        return ra - rb;
+      }
       if (sortBy === 'closest') {
         return a.distanceMeters - b.distanceMeters;
       }
@@ -699,7 +823,10 @@ export const FeedView: React.FC<FeedViewProps> = ({
     nowMs,
     currentUser.currentCoordinates,
     sortBy,
+    displayMode,
     effectivePinnedIds,
+    scoreByPostId,
+    diversityRankByPostId,
   ]);
 
   const timelineGroups = useMemo(() => {
@@ -937,6 +1064,110 @@ export const FeedView: React.FC<FeedViewProps> = ({
     );
   }
 
+  const renderRecommendationControlBar = (showOpenFeedBtn: boolean) => (
+    <div className="mx-1 rounded-2xl bg-white/60 dark:bg-white/[0.06] backdrop-blur-xl border border-white/80 dark:border-white/12 p-2.5 space-y-2 shadow-2xs">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-900 dark:text-white">
+          <UserCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-300 shrink-0" />
+          <span>{lang === 'zh' ? '推薦引擎測試視角' : 'Recommender Persona'}</span>
+        </div>
+
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={handleToggleScoreDebug}
+            className={`px-2.5 py-1 rounded-full text-[10px] font-bold inline-flex items-center gap-1 border transition-colors cursor-pointer ${
+              showScoreDebug
+                ? 'bg-indigo-600 text-white border-indigo-600 dark:bg-indigo-400 dark:text-slate-950 dark:border-indigo-400'
+                : 'bg-white/70 dark:bg-white/[0.08] text-slate-700 dark:text-neutral-200 border-white/85 dark:border-white/15'
+            }`}
+          >
+            <Sparkles className="w-3 h-3 shrink-0" />
+            <span>{lang === 'zh' ? '顯示推流分數明細' : 'Score Debug'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIncludeDemoFeed((v) => !v)}
+            className={`px-2 py-1 rounded-full text-[10px] font-bold border transition-colors cursor-pointer ${
+              includeDemoFeed
+                ? 'bg-slate-900/10 dark:bg-white/15 text-slate-800 dark:text-white border-slate-900/15 dark:border-white/20'
+                : 'bg-white/50 dark:bg-white/[0.05] text-slate-500 dark:text-neutral-400 border-white/70 dark:border-white/10'
+            }`}
+          >
+            {includeDemoFeed
+              ? lang === 'zh'
+                ? '含示範資料'
+                : 'Demo On'
+              : lang === 'zh'
+                ? '僅真實資料'
+                : 'Real Only'}
+          </button>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+        {DEMO_USER_PERSONAS.map((persona) => {
+          const isActive = persona.id === selectedPersonaId;
+          return (
+            <button
+              key={persona.id}
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                handleSelectPersona(persona.id);
+              }}
+              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap shrink-0 border transition-all cursor-pointer ${
+                isActive
+                  ? `${HIGH_CONTRAST_BUTTON} border-transparent`
+                  : 'bg-white/65 dark:bg-white/[0.06] text-slate-700 dark:text-neutral-200 border-white/80 dark:border-white/12 hover:bg-white dark:hover:bg-white/12'
+              }`}
+            >
+              {lang === 'zh' ? persona.labelZh : persona.labelEn}
+            </button>
+          );
+        })}
+
+        {showOpenFeedBtn && (
+          <button
+            type="button"
+            onClick={() => {
+              setSortBy('recommended');
+              setDisplayMode('grid');
+              handleOpenCategory('all');
+            }}
+            className="ml-auto px-2.5 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200 border border-indigo-200/80 dark:border-indigo-400/35 text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer hover:bg-indigo-100 dark:hover:bg-indigo-500/30"
+          >
+            {lang === 'zh' ? '檢視智慧推薦 →' : 'View Ranked →'}
+          </button>
+        )}
+      </div>
+
+      <div className="flex items-center justify-between gap-2 flex-wrap text-[10px] text-slate-600 dark:text-neutral-300 font-mono">
+        <span className="truncate">
+          {lang === 'zh' ? activePersona.subtitleZh : activePersona.subtitleEn}
+        </span>
+        <div className="inline-flex items-center gap-2 shrink-0 tabular-nums">
+          <span>
+            {lang === 'zh'
+              ? `硬性過濾剔除 ${pipelineResult.filteredExpiredCount + pipelineResult.filteredDistanceCount} 筆（過期${pipelineResult.filteredExpiredCount}/超距${pipelineResult.filteredDistanceCount}）`
+              : `Filtered ${pipelineResult.filteredExpiredCount + pipelineResult.filteredDistanceCount} (${pipelineResult.filteredExpiredCount} exp / ${pipelineResult.filteredDistanceCount} far)`}
+          </span>
+          <span className="text-amber-700 dark:text-amber-300 font-bold">
+            {lang === 'zh'
+              ? `Push ${pipelineResult.pushCandidateCount}`
+              : `Push ${pipelineResult.pushCandidateCount}`}
+          </span>
+          <span className="text-indigo-700 dark:text-indigo-300 font-bold">
+            {lang === 'zh'
+              ? `打散 ${pipelineResult.diversitySwapCount}`
+              : `Shuffled ${pipelineResult.diversitySwapCount}`}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+
   // Tier 1: iOS Liquid Glass Mini Task Folders Grid (All Tasks + User-Ordered Categories)
   if (selectedCategory === 'menu') {
     const activeCloneCat =
@@ -979,6 +1210,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
             </button>
           </div>
         )}
+
+        {/* Module 3: Compact Test User Switcher & Pipeline Summary */}
+        {!isEditingOrder && renderRecommendationControlBar(true)}
 
         <div
           ref={gridContainerRef}
@@ -1226,10 +1460,27 @@ export const FeedView: React.FC<FeedViewProps> = ({
         {displayMode === 'grid' && (
           <button
             type="button"
-            onClick={() => setSortBy((prev) => (prev === 'latest' ? 'closest' : 'latest'))}
-            className="min-h-[40px] px-3 rounded-xl bg-white/50 dark:bg-white/[0.06] backdrop-blur-xl border border-white/75 dark:border-white/12 text-xs font-semibold text-slate-700 dark:text-neutral-200 hover:bg-white/75 dark:hover:bg-white/[0.12] transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-2xs"
+            onClick={() =>
+              setSortBy((prev) =>
+                prev === 'recommended' ? 'latest' : prev === 'latest' ? 'closest' : 'recommended'
+              )
+            }
+            className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-2xs inline-flex items-center gap-1 ${
+              sortBy === 'recommended'
+                ? 'bg-indigo-50/90 dark:bg-indigo-500/20 border-indigo-200/85 dark:border-indigo-400/35 text-indigo-800 dark:text-indigo-200'
+                : 'bg-white/50 dark:bg-white/[0.06] backdrop-blur-xl border-white/75 dark:border-white/12 text-slate-700 dark:text-neutral-200 hover:bg-white/75 dark:hover:bg-white/[0.12]'
+            }`}
           >
-            {sortBy === 'latest' ? t.pillLatest : t.pillClosest}
+            {sortBy === 'recommended' && <Sparkles className="w-3.5 h-3.5 shrink-0" />}
+            <span>
+              {sortBy === 'recommended'
+                ? lang === 'zh'
+                  ? '智慧推薦'
+                  : 'Recommended'
+                : sortBy === 'latest'
+                  ? t.pillLatest
+                  : t.pillClosest}
+            </span>
           </button>
         )}
 
@@ -1299,6 +1550,9 @@ export const FeedView: React.FC<FeedViewProps> = ({
           );
         })}
       </div>
+
+      {/* Module 3: Dual-Track Recommendation Engine Switcher & Live Filter Stats */}
+      {displayMode === 'grid' && renderRecommendationControlBar(false)}
 
       {/* Filtered Task Cards (Grid or Chronological Sticky Date Rail) */}
       {postsWithDistance.length === 0 ? (
@@ -1556,6 +1810,8 @@ export const FeedView: React.FC<FeedViewProps> = ({
               isBookmarked={effectivePinnedIds.includes(post.id)}
               onToggleBookmark={handleTogglePinBookmark}
               onClick={() => onSelectPost(post)}
+              scoreDebug={scoreByPostId.get(post.id)}
+              showScoreDebug={showScoreDebug}
               lang={lang}
             />
           ))}

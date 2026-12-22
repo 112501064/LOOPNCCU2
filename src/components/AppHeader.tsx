@@ -1,12 +1,13 @@
 import React from 'react';
 import { Language } from '../types';
-import { Bell, LogIn } from 'lucide-react';
+import { Bell, Headphones, LogIn } from 'lucide-react';
 import { NccuLoopLogo } from './NccuLoopLogo';
 import { ICE_BLUE_GLASS_BADGE, LIQUID_GLASS_SURFACE } from '../utils/glass';
 
 interface AppHeaderProps {
   unreadNotificationsCount?: number;
   onOpenNotifications?: () => void;
+  onOpenSupport?: () => void;
   isGuest?: boolean;
   onSwitchAccount?: () => void;
   lang: Language;
@@ -15,6 +16,7 @@ interface AppHeaderProps {
 export const AppHeader: React.FC<AppHeaderProps> = ({
   unreadNotificationsCount = 0,
   onOpenNotifications,
+  onOpenSupport,
   isGuest = false,
   onSwitchAccount,
   lang,
@@ -27,7 +29,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           <NccuLoopLogo size="sm" layout="row" showWordmark className="shrink-0" />
         </div>
 
-        {/* Right Controls: Optional Guest Badge + Notification Bell */}
+        {/* Right Controls: Optional Guest Badge + AI Support + Notification Bell */}
         <div className="flex items-center gap-2 shrink-0">
           {isGuest && (
             <div className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-1 rounded-full bg-amber-50/90 dark:bg-amber-500/15 border border-amber-300/80 dark:border-amber-400/35 text-amber-800 dark:text-amber-200 backdrop-blur-md shadow-2xs">
@@ -49,6 +51,18 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 </button>
               )}
             </div>
+          )}
+
+          {onOpenSupport && (
+            <button
+              type="button"
+              onClick={onOpenSupport}
+              className="relative min-w-[40px] min-h-[40px] rounded-2xl bg-white/55 hover:bg-white/80 dark:bg-white/[0.09] dark:hover:bg-white/[0.16] border border-white/70 dark:border-white/15 text-slate-700 hover:text-slate-900 dark:text-slate-200 dark:hover:text-white backdrop-blur-md transition-colors cursor-pointer flex items-center justify-center shadow-2xs"
+              title={lang === 'zh' ? '智慧客服中心' : 'AI Support Center'}
+              aria-label={lang === 'zh' ? '智慧客服中心' : 'AI Support Center'}
+            >
+              <Headphones className="w-4 h-4" />
+            </button>
           )}
 
           {onOpenNotifications && (

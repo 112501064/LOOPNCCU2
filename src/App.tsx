@@ -955,10 +955,10 @@ export default function App() {
         if (!deletedSet.has(p.id)) merged.set(p.id, p);
       });
     }
-    return Array.from(merged.values()).sort(
-      (a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)
-    );
-  }, [INITIAL_POSTS, localPosts, localDrafts, firestorePosts, deletedPostIds, isFirebaseVerified, isGuestMode]);
+    return Array.from(merged.values())
+      .filter((p) => !p.is_guest_post || (isGuestMode && p.creatorId === currentUser.id))
+      .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+  }, [INITIAL_POSTS, localPosts, localDrafts, firestorePosts, deletedPostIds, isFirebaseVerified, isGuestMode, currentUser.id]);
 
   const orders = useMemo(() => {
     const merged = new Map<string, OrderItem>();
@@ -1432,6 +1432,7 @@ export default function App() {
 
   // Modals state
   const [selectedDetailPostId, setSelectedDetailPostId] = useState<string | null>(null);
+  const [selectedFallbackPost, setSelectedFallbackPost] = useState<PostItem | null>(null);
   const [viewingCreatorPost, setViewingCreatorPost] = useState<PostItem | null>(null);
   const [activeChatOrderId, setActiveChatOrderId] = useState<string | null>(null);
   const [reviewModalOrderId, setReviewModalOrderId] = useState<string | null>(null);
@@ -3752,14 +3753,7 @@ export default function App() {
 
   // Publish new task (or save as draft)
   const handleCreatePost = async (newPostData: Partial<PostItem>): Promise<boolean> => {
-    if (isGuestMode) {
-      showToast(
-        lang === 'zh'
-          ? '訪客模式僅供瀏覽體驗，登入政大信箱即可發布任務'
-          : 'Guest mode is read-only. Sign in with your NCCU email to publish tasks.'
-      );
-      return false;
-    }
+    const isGuestPreviewSubmission = isGuestMode;
     const targetStatus: PostStatus = newPostData.status === 'draft' ? 'draft' : 'open';
     if (targetStatus === 'open' && currentUser.trustScore < 60) {
       showToast(
@@ -3849,7 +3843,7 @@ export default function App() {
       Math.min(100, Number.isFinite(currentUser.trustScore) ? currentUser.trustScore : 90)
     );
 
-    if (isFirebaseVerified && firebaseUser) {
+    if (isFirebaseVerified && firebaseUser && !isGuestPreviewSubmission) {
       const payload: Record<string, unknown> = {
         title,
         description,
@@ -3998,6 +3992,7 @@ export default function App() {
       creatorAnonAlias: isAnonymous ? '匿名同學' : undefined,
       isFemaleDormOnly: isFemaleDormTask,
       sexRestriction,
+      ...(isGuestPreviewSubmission ? { is_guest_post: true } : {}),
       category,
       isOnline: isOnlineTask,
       imageUrl: cleanImageUrl,
@@ -4041,17 +4036,21 @@ export default function App() {
     setLocalPosts((prev) => [newPost, ...prev]);
     if (targetStatus === 'draft') {
       setLocalDrafts((prev) => [newPost, ...prev.filter((d) => d.id !== newPost.id)]);
-    } else if (targetStatus === 'open') {
+    } else if (targetStatus === 'open' && !isGuestPreviewSubmission) {
       void notifySubscribedKeywordPeers(newPost);
     }
     showToast(
-      targetStatus === 'draft'
+      isGuestPreviewSubmission
         ? lang === 'zh'
-          ? `「${newPost.title.slice(0, 16)}」已儲存至草稿箱！`
-          : 'Saved to drafts!'
-        : lang === 'zh'
-          ? `「${newPost.title.slice(0, 16)}」發布成功！`
-          : 'Task published to campus feed!'
+          ? '訪客模式發布的任務目前僅限您本人預覽，登入政大信箱後才會公開至平台'
+          : 'Guest preview tasks are visible only to you. Sign in with your NCCU email to publish publicly.'
+        : targetStatus === 'draft'
+          ? lang === 'zh'
+            ? `「${newPost.title.slice(0, 16)}」已儲存至草稿箱！`
+            : 'Saved to drafts!'
+          : lang === 'zh'
+            ? `「${newPost.title.slice(0, 16)}」發布成功！`
+            : 'Task published to campus feed!'
     );
     if (targetStatus === 'open') {
       triggerHaptic('success');
@@ -8097,7 +8096,8 @@ export default function App() {
 
   // Derived live objects for modals
   const selectedDetailPost = selectedDetailPostId
-    ? posts.find((p) => p.id === selectedDetailPostId) || null
+    ? posts.find((p) => p.id === selectedDetailPostId) ||
+      (selectedFallbackPost?.id === selectedDetailPostId ? selectedFallbackPost : null)
     : null;
 
   const existingOrderForDetail = useMemo(() => {
@@ -8331,6 +8331,7 @@ export default function App() {
       <AppHeader
         unreadNotificationsCount={unreadNotificationsCount}
         onOpenNotifications={() => setIsNotificationsModalOpen(true)}
+        onOpenSupport={() => setIsFeedbackModalOpen(true)}
         isGuest={isGuestMode}
         onSwitchAccount={handleLogout}
         lang={lang}
@@ -8348,7 +8349,10 @@ export default function App() {
             blockedPeerUids={blockedPeerUids}
             bookmarkedTaskIds={currentUser.bookmarkedTaskIds || []}
             onToggleBookmark={handleToggleBookmark}
-            onSelectPost={(post) => setSelectedDetailPostId(post.id)}
+            onSelectPost={(post) => {
+              setSelectedFallbackPost(post);
+              setSelectedDetailPostId(post.id);
+            }}
             onUpdateLocation={handleUpdateLocation}
             mode="tasks"
             lang={lang}
@@ -8495,15 +8499,7 @@ export default function App() {
         activeTab={currentNavTab}
         onChangeTab={(tab) => {
           if (tab === 'post') {
-            if (isGuestMode) {
-              showToast(
-                lang === 'zh'
-                  ? '訪客模式僅供瀏覽體驗，登入政大信箱即可發布任務'
-                  : 'Guest mode is read-only. Sign in with your NCCU email to publish tasks.'
-              );
-              return;
-            }
-            if (currentUser.trustScore < 60) {
+            if (!isGuestMode && currentUser.trustScore < 60) {
               showToast(
                 lang === 'zh'
                   ? '信任指數低於 60 分，暫停發佈新任務功能。如需申訴請至客服中心。'
@@ -8518,15 +8514,7 @@ export default function App() {
           }
         }}
         onOpenCreatePost={() => {
-          if (isGuestMode) {
-            showToast(
-              lang === 'zh'
-                ? '訪客模式僅供瀏覽體驗，登入政大信箱即可發布任務'
-                : 'Guest mode is read-only. Sign in with your NCCU email to publish tasks.'
-            );
-            return;
-          }
-          if (currentUser.trustScore < 60) {
+          if (!isGuestMode && currentUser.trustScore < 60) {
             showToast(
               lang === 'zh'
                 ? '信任指數低於 60 分，暫停發佈新任務功能。如需申訴請至客服中心。'
